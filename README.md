@@ -226,7 +226,9 @@ This documentation is a technical licensing assessment, not legal advice.
 - The Vazirmatn font is loaded from Google Fonts at run time; no font files are
   bundled.
 - Demo teacher images and the theme screenshot are placeholders with unverified
-  provenance; replace them with licensed assets before redistribution.
+  provenance. The owner reports that they were AI-generated, but no provider,
+  service terms, generation records, or commercial redistribution permission are
+  documented; replace them with licensed assets before redistribution.
 - Stored provider credentials can be changed by users holding
   `edit_theme_options`. This is a pre-existing configuration behavior, separate
   from the outbound destination policy; restrict that capability to trusted staff.
@@ -440,8 +442,10 @@ wp-local/                      محیط وردپرس محلی و مجموعه‌
   توصیه می‌شود.
 - فونت وزیرمتن در زمان اجرا از Google Fonts بارگذاری می‌شود؛ فایل فونت در مخزن
   نیست.
-- تصاویر نمایشی اساتید و اسکرین‌شات قالب، جایگزین‌پذیر و با منشأ تأییدنشده هستند؛
-  پیش از توزیع با دارایی دارای مجوز جایگزین شوند.
+- تصاویر نمایشی اساتید و اسکرینشات قالب، جایگزینپذیر و با منشأ تأییدنشدهاند. مالک
+  اعلام کرده که اینها با ابزارهای هوش مصنوعی تولید شدهاند، اما هیچ سرویس، شرایط
+  استفاده، سابقهٔ تولید یا مجوز توزیع تجاری مستندی وجود ندارد؛ پیش از توزیع با
+  دارایی دارای مجوز جایگزین شوند.
 - اعتبارنامه‌های ذخیره‌شدهٔ سرویس‌ها توسط کاربران دارای `edit_theme_options` قابل
   تغییر هستند. این رفتار پیش‌ازاین وجود داشته و جدا از سیاست مقصد خروجی است؛ این
   قابلیت را به کارکنان مورد اعتماد محدود کنید.

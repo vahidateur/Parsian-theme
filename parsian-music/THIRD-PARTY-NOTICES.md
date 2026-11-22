@@ -76,56 +76,103 @@ that permit this dual licensing.
 
 ## 4. Assets with unclear or unverified provenance (EXCLUDED)
 
-The following files are present in the repository but have **no documented
-source, copyright holder, license, or attribution** in repository history,
-file metadata, or documentation. They are therefore **excluded from the
-Apache-2.0 / GPL-2.0-or-later grant** and must not be redistributed as part of a
-licensed package until the owner confirms the rights or replaces them.
+### AI-generated asset provenance (owner statement)
+
+The repository owner has clarified that the 17 raster images, the 6 teacher SVG
+illustrations, `icons.svg`, and `screenshot.png` were **generated using AI tools**.
+This is recorded here as owner-provided provenance, not as independently verified
+service or copyright information.
+
+Independent inspection found:
+
+- **No generation records, prompts, dates, or service names** in the repository,
+  its Git history, or asset metadata. All listed assets were added in a single
+  commit (`b723584`, 2026-11-07) whose message is a release summary, not a
+  generation record.
+- The raster files contain **no EXIF/XMP copyright, artist, or software tags**.
+  Their dimensions are consistent with common AI image output sizes, but this is
+  not evidence of a particular provider.
+- The teacher SVGs are **vector markup** with project-specific Persian text
+  (for example, `استاد پیانو` and `تصویر نمونه`). They are source files rather than
+  raster AI output. No provider or generation metadata is present.
+- `icons.svg` is a hand-editable symbol sprite of simple vector paths. No
+  third-party attribution or generation metadata is present.
+- The theme README documents **human cleaning/cropping** of several raster files
+  so that overlaid text and a play button from a reference screenshot would not
+  appear in cards. Those files are therefore **human-modified AI-generated
+  assets**. The origin and rights of the "reference screenshot" are not
+  documented.
+- `screenshot.png` is a 1200×900 theme screenshot. Repository evidence indicates
+  it is a **composite** of the rendered theme and the AI-generated images; it is
+  not independently established as an AI-generated output.
+
+Because the service provider, its terms of use, commercial-use permission,
+generation dates, and the presence of third-party elements in any source or
+reference material are **not documented**, this review cannot determine whether
+redistribution is permitted or whether copyright subsists in the outputs.
+No exclusive copyright ownership or unrestricted license is claimed.
+
+**Recommendation:** These assets remain **excluded** from the project's
+Apache-2.0 / GPL-2.0-or-later grant. The owner should record, for each asset: the
+service used, generation date, applicable terms (including commercial use and
+redistribution), any human modifications, and confirmation that no third-party
+material was incorporated. The exclusions should then be reassessed.
+
+The following files are present in the repository; exclusion is retained because
+the AI service terms and rights remain unverified.
 
 | Resource | Type | Path | Source / copyright | License | Redistribution status |
 |---|---|---|---|---|---|
-| conductor.jpg | Photograph/illustration | `parsian-music/assets/images/conductor.jpg` | Not documented; no EXIF copyright/artist | Unknown | Excluded |
-| dept-kids.jpg | Photograph/illustration | `parsian-music/assets/images/dept-kids.jpg` | Not documented; no EXIF | Unknown | Excluded |
-| dept-persian.jpg | Photograph/illustration | `parsian-music/assets/images/dept-persian.jpg` | Not documented; no EXIF | Unknown | Excluded |
-| dept-piano.jpg | Photograph/illustration | `parsian-music/assets/images/dept-piano.jpg` | Not documented; no EXIF | Unknown | Excluded |
-| dept-strings.jpg | Photograph/illustration | `parsian-music/assets/images/dept-strings.jpg` | Not documented; no EXIF | Unknown | Excluded |
-| dept-theory.jpg | Photograph/illustration | `parsian-music/assets/images/dept-theory.jpg` | Not documented; no EXIF | Unknown | Excluded |
-| dept-vocal.jpg | Photograph/illustration | `parsian-music/assets/images/dept-vocal.jpg` | Not documented; no EXIF | Unknown | Excluded |
-| duet.webp | Photograph/illustration | `parsian-music/assets/images/duet.webp` | Not documented; no EXIF | Unknown | Excluded |
-| hall.jpg | Photograph/illustration | `parsian-music/assets/images/hall.jpg` | Not documented; no EXIF | Unknown | Excluded |
-| hero.jpg | Photograph/illustration | `parsian-music/assets/images/hero.jpg` | Not documented; no EXIF | Unknown | Excluded |
-| masterclass.webp | Photograph/illustration | `parsian-music/assets/images/masterclass.webp` | Not documented; no EXIF | Unknown | Excluded |
-| portrait-persian.webp | Photograph/illustration | `parsian-music/assets/images/portrait-persian.webp` | Not documented; no EXIF | Unknown | Excluded |
-| portrait-theory.webp | Photograph/illustration | `parsian-music/assets/images/portrait-theory.webp` | Not documented; no EXIF | Unknown | Excluded |
-| portrait-vocal.webp | Photograph/illustration | `parsian-music/assets/images/portrait-vocal.webp` | Not documented; no EXIF | Unknown | Excluded |
-| student-after.webp | Photograph/illustration | `parsian-music/assets/images/student-after.webp` | Not documented; no EXIF | Unknown | Excluded |
-| student.jpg | Photograph/illustration | `parsian-music/assets/images/student.jpg` | Not documented; no EXIF | Unknown | Excluded |
-| teacher-karimi.webp | Photograph | `parsian-music/assets/images/teacher-karimi.webp` | Not documented; no EXIF | Unknown | Excluded |
-| teacher-kids.svg | SVG illustration | `parsian-music/assets/images/teacher-kids.svg` | No third-party notice; presumed project-created | Unverified | Excluded pending confirmation |
-| teacher-persian.svg | SVG illustration | `parsian-music/assets/images/teacher-persian.svg` | No third-party notice; presumed project-created | Unverified | Excluded pending confirmation |
-| teacher-piano.svg | SVG illustration | `parsian-music/assets/images/teacher-piano.svg` | No third-party notice; presumed project-created | Unverified | Excluded pending confirmation |
-| teacher-placeholder.svg | SVG illustration | `parsian-music/assets/images/teacher-placeholder.svg` | No third-party notice; presumed project-created | Unverified | Excluded pending confirmation |
-| teacher-theory.svg | SVG illustration | `parsian-music/assets/images/teacher-theory.svg` | No third-party notice; presumed project-created | Unverified | Excluded pending confirmation |
-| teacher-vocal.svg | SVG illustration | `parsian-music/assets/images/teacher-vocal.svg` | No third-party notice; presumed project-created | Unverified | Excluded pending confirmation |
-| icons.svg | SVG icon sprite | `parsian-music/assets/icons.svg` | No third-party notice; custom `i-*` symbols | Unverified | Excluded pending confirmation |
-| screenshot.png | Theme screenshot | `parsian-music/screenshot.png` | Generated from the theme; may depict excluded images | Unverified | Excluded pending confirmation |
+| conductor.jpg | Photograph/illustration | `parsian-music/assets/images/conductor.jpg` | Owner states AI-generated; no provider or terms documented; no EXIF tags | Unknown | Excluded |
+| dept-kids.jpg | Photograph/illustration | `parsian-music/assets/images/dept-kids.jpg` | Owner states AI-generated; no provider or terms documented; no EXIF tags | Unknown | Excluded |
+| dept-persian.jpg | Photograph/illustration | `parsian-music/assets/images/dept-persian.jpg` | Owner states AI-generated; no provider or terms documented; no EXIF tags | Unknown | Excluded |
+| dept-piano.jpg | Photograph/illustration | `parsian-music/assets/images/dept-piano.jpg` | Owner states AI-generated; no provider or terms documented; no EXIF tags | Unknown | Excluded |
+| dept-strings.jpg | Photograph/illustration | `parsian-music/assets/images/dept-strings.jpg` | Owner states AI-generated; no provider or terms documented; no EXIF tags | Unknown | Excluded |
+| dept-theory.jpg | Photograph/illustration | `parsian-music/assets/images/dept-theory.jpg` | Owner states AI-generated; no provider or terms documented; no EXIF tags | Unknown | Excluded |
+| dept-vocal.jpg | Photograph/illustration | `parsian-music/assets/images/dept-vocal.jpg` | Owner states AI-generated; no provider or terms documented; no EXIF tags | Unknown | Excluded |
+| duet.webp | Photograph/illustration | `parsian-music/assets/images/duet.webp` | Owner states AI-generated; no provider or terms documented; no EXIF tags | Unknown | Excluded |
+| hall.jpg | Photograph/illustration | `parsian-music/assets/images/hall.jpg` | Owner states AI-generated; no provider or terms documented; no EXIF tags | Unknown | Excluded |
+| hero.jpg | Photograph/illustration | `parsian-music/assets/images/hero.jpg` | Owner states AI-generated; no provider or terms documented; no EXIF tags | Unknown | Excluded |
+| masterclass.webp | Photograph/illustration | `parsian-music/assets/images/masterclass.webp` | Owner states AI-generated; no provider or terms documented; no EXIF tags | Unknown | Excluded |
+| portrait-persian.webp | Photograph/illustration | `parsian-music/assets/images/portrait-persian.webp` | Owner states AI-generated; no provider or terms documented; no EXIF tags | Unknown | Excluded |
+| portrait-theory.webp | Photograph/illustration | `parsian-music/assets/images/portrait-theory.webp` | Owner states AI-generated; no provider or terms documented; no EXIF tags | Unknown | Excluded |
+| portrait-vocal.webp | Photograph/illustration | `parsian-music/assets/images/portrait-vocal.webp` | Owner states AI-generated; no provider or terms documented; no EXIF tags | Unknown | Excluded |
+| student-after.webp | Photograph/illustration | `parsian-music/assets/images/student-after.webp` | Owner states AI-generated; no provider or terms documented; no EXIF tags | Unknown | Excluded |
+| student.jpg | Photograph/illustration | `parsian-music/assets/images/student.jpg` | Owner states AI-generated; no provider or terms documented; no EXIF tags | Unknown | Excluded |
+| teacher-karimi.webp | Photograph | `parsian-music/assets/images/teacher-karimi.webp` | Owner states AI-generated; no provider or terms documented; no EXIF tags | Unknown | Excluded |
+| teacher-kids.svg | SVG illustration | `parsian-music/assets/images/teacher-kids.svg` | Owner states AI-generated; no provider or generation record; vector source present | Unverified | Excluded pending confirmation |
+| teacher-persian.svg | SVG illustration | `parsian-music/assets/images/teacher-persian.svg` | Owner states AI-generated; no provider or generation record; vector source present | Unverified | Excluded pending confirmation |
+| teacher-piano.svg | SVG illustration | `parsian-music/assets/images/teacher-piano.svg` | Owner states AI-generated; no provider or generation record; vector source present | Unverified | Excluded pending confirmation |
+| teacher-placeholder.svg | SVG illustration | `parsian-music/assets/images/teacher-placeholder.svg` | Owner states AI-generated; no provider or generation record; vector source present | Unverified | Excluded pending confirmation |
+| teacher-theory.svg | SVG illustration | `parsian-music/assets/images/teacher-theory.svg` | Owner states AI-generated; no provider or generation record; vector source present | Unverified | Excluded pending confirmation |
+| teacher-vocal.svg | SVG illustration | `parsian-music/assets/images/teacher-vocal.svg` | Owner states AI-generated; no provider or generation record; vector source present | Unverified | Excluded pending confirmation |
+| icons.svg | SVG icon sprite | `parsian-music/assets/icons.svg` | Owner states AI-generated; no provider or generation record; simple vector paths | Unverified | Excluded pending confirmation |
+| screenshot.png | Theme screenshot | `parsian-music/screenshot.png` | Owner states AI-generated; repository evidence indicates composite theme screenshot | Unverified | Excluded pending confirmation |
 
 ### Note on the screenshot and demo content
 
 The theme README describes the teacher images as demo/sample content and
-instructs operators to replace them with real teacher images. `screenshot.png`
-is a theme screenshot and may incorporate the excluded images. Treat these files
-as placeholders, not as licensed stock assets.
+instructs operators to replace them with real teacher images. It also records
+that several raster files were **cleaned/cropped** so that text and a play button
+from a reference screenshot would not appear in cards. Those files are therefore
+human-modified AI-generated assets. The origin and rights of that reference
+screenshot are not documented. `screenshot.png` is a composite theme screenshot
+that may incorporate the excluded images. Treat all of these files as
+placeholders, not as licensed stock assets.
 
 ### Recommended owner actions
 
-1. Confirm authorship/ownership of all images, SVG illustrations, the icon
-   sprite, and the screenshot; or replace them with assets carrying a documented
-   license (e.g., original photography, CC0, or a compatible stock license).
-2. Record the source URL, copyright holder, and license for each replacement in
+1. Record, for each AI-generated asset: the service used, generation date,
+   applicable terms (including commercial use and redistribution), and any human
+   modifications (cleaning, cropping, compositing, or markup editing).
+2. Confirm that no third-party material was incorporated into the outputs or the
+   reference screenshot; if it was, document its license and attribution.
+3. Reassess the exclusions only after that evidence exists. Do not claim
+   exclusive copyright or unrestricted licensing without a documented basis.
+4. If provenance cannot be established, replace the assets with original
+   photography or assets carrying a documented, GPL-compatible license.
+5. Record the source URL, copyright holder, and license for each replacement in
    this file.
-3. If any asset is third-party, verify that its license is GPL-compatible before
-   including it in a WordPress theme/plugin distribution.
 
 ## 5. Generated and compiled artifacts
 
