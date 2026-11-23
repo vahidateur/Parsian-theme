@@ -388,7 +388,13 @@ $ins_cid = $repo->find_or_create( 'bale', 'bale:dur-msg-insfail', 0 );
 $GLOBALS['pa_dur_insfail_cid'] = (int) $ins_cid;
 function pa_dur_fail_message_insert( $query ) {
 	$cid = (int) $GLOBALS['pa_dur_insfail_cid'];
-	if ( $cid && false !== strpos( $query, 'INSERT INTO ' . pa_table( 'messages' ) ) && false !== strpos( $query, (string) $cid ) ) {
+	// $wpdb->insert() wraps identifiers in backticks, so match the statement
+	// prefix and the table name independently instead of as one substring.
+	$is_messages_insert = (bool) preg_match(
+		'/^\s*INSERT\s+INTO\s+`?' . preg_quote( pa_table( 'messages' ), '/' ) . '`?\s/i',
+		$query
+	);
+	if ( $cid && $is_messages_insert && false !== strpos( $query, (string) $cid ) ) {
 		return 'INSERT INTO ' . pa_table( 'no_such_table_s21' ) . ' (conversation_id) VALUES (' . $cid . ')';
 	}
 	return $query;
