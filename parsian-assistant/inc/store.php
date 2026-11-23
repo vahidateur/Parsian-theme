@@ -383,23 +383,33 @@ class PA_Conversation_Repository implements PA_ConversationRepository {
 		if ( $owner > 0 ) {
 			$subject = pa_privacy_subject_for_user( $owner, true );
 		}
-		$inserted = $wpdb->insert(
-			pa_table( 'messages' ),
-			array(
-				'conversation_id' => $conversation_id,
-				'role'            => $role,
-				'text'            => mb_substr( (string) $text, 0, 4000 ),
-				'meta'            => $meta ? wp_json_encode( $meta ) : null,
-				'privacy_subject' => $subject,
-				'created_at'      => current_time( 'mysql' ),
-			),
-			array( '%d', '%s', '%s', '%s', '%s' )
+		// Record activity on the conversation BEFORE inserting the message.
+		// This makes a reopen/new-activity visible to a concurrent retention
+		// prune before any message row exists, so the prune's conditional
+		// claim cannot delete a conversation that is receiving a message.
+		$now     = current_time( 'mysql' );
+		$touched = $wpdb->update(
+			pa_table( 'conversations' ),
+			array( 'updated_at' => $now ),
+			array( 'id' => $conversation_id ),
+			array( '%s' ),
+			array( '%d' )
 		);
-		if ( false === $inserted ) {
+		if ( false === $touched ) {
+			// SQL failure: the activity was not recorded, so a concurrent
+			// prune could still consider the conversation stale. Fail closed.
 			return 0;
 		}
-		$update = array( 'updated_at' => current_time( 'mysql' ) );
-		$formats = array( '%s' );
+		if ( 0 === $touched ) {
+			// A zero row count can also mean the timestamp was unchanged;
+			// only a genuinely missing conversation must abort the insert.
+			$exists = (int) $wpdb->get_var(
+				$wpdb->prepare( "SELECT COUNT(*) FROM " . pa_table( 'conversations' ) . " WHERE id = %d", $conversation_id )
+			);
+			if ( ! $exists ) {
+				return 0;
+			}
+		}
 		if ( 'user' === $role ) {
 			// New user activity reopens a retained conversation. Escalated
 			// conversations stay escalated for human handling.
@@ -410,13 +420,22 @@ class PA_Conversation_Repository implements PA_ConversationRepository {
 				)
 			);
 		}
-		$wpdb->update(
-			pa_table( 'conversations' ),
-			$update,
-			array( 'id' => $conversation_id ),
-			$formats,
-			array( '%d' )
+
+		$inserted = $wpdb->insert(
+			pa_table( 'messages' ),
+			array(
+				'conversation_id' => $conversation_id,
+				'role'            => $role,
+				'text'            => mb_substr( (string) $text, 0, 4000 ),
+				'meta'            => $meta ? wp_json_encode( $meta ) : null,
+				'privacy_subject' => $subject,
+				'created_at'      => $now,
+			),
+			array( '%d', '%s', '%s', '%s', '%s' )
 		);
+		if ( false === $inserted ) {
+			return 0;
+		}
 		return (int) $wpdb->insert_id;
 	}
 

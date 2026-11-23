@@ -67,12 +67,60 @@ function pa_prune() {
 				$cutoff
 			)
 		);
+		$conversations_table = pa_table( 'conversations' );
+		$messages_table     = pa_table( 'messages' );
+		$events_table       = pa_table( 'events' );
 		foreach ( $ids as $id ) {
-			$deleted['messages'] += (int) $wpdb->delete( pa_table( 'messages' ), array( 'conversation_id' => $id ) );
-			$deleted['events'] += (int) $wpdb->delete( pa_table( 'events' ), array( 'conversation_id' => $id ) );
-			if ( $wpdb->delete( pa_table( 'conversations' ), array( 'id' => $id ) ) ) {
-				$deleted['conversations']++;
+			$id = absint( $id );
+			if ( ! $id ) {
+				continue;
 			}
+
+			// The candidate list is a snapshot. Re-claim each row with a
+			// conditional DELETE (a current read) inside a transaction: if the
+			// conversation was reopened or received a recent message after the
+			// SELECT, this affects zero rows and nothing is deleted. Deleting
+			// the conversation first also prevents a late reopen from winning.
+			if ( false === $wpdb->query( 'START TRANSACTION' ) ) {
+				continue;
+			}
+			$claimed = $wpdb->query(
+				$wpdb->prepare(
+					"DELETE FROM {$conversations_table} WHERE id = %d AND status != 'open' AND updated_at < %s
+					 AND NOT EXISTS ( SELECT 1 FROM {$messages_table} WHERE conversation_id = %d AND created_at >= %s )",
+					$id,
+					$cutoff,
+					$id,
+					$cutoff
+				)
+			);
+			if ( false === $claimed ) {
+				// SQL failure: never treat it as a legitimate zero-row skip.
+				$wpdb->query( 'ROLLBACK' );
+				continue;
+			}
+			if ( 1 !== (int) $claimed ) {
+				$wpdb->query( 'ROLLBACK' );
+				continue;
+			}
+
+			$messages = $wpdb->query(
+				$wpdb->prepare( "DELETE FROM {$messages_table} WHERE conversation_id = %d", $id )
+			);
+			$events = $wpdb->query(
+				$wpdb->prepare( "DELETE FROM {$events_table} WHERE conversation_id = %d", $id )
+			);
+			if ( false === $messages || false === $events ) {
+				$wpdb->query( 'ROLLBACK' );
+				continue;
+			}
+			if ( false === $wpdb->query( 'COMMIT' ) ) {
+				$wpdb->query( 'ROLLBACK' );
+				continue;
+			}
+			$deleted['conversations']++;
+			$deleted['messages'] += $messages;
+			$deleted['events'] += $events;
 		}
 	}
 
