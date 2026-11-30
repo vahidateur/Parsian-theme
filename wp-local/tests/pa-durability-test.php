@@ -50,6 +50,28 @@ function pa_dur_cleanup_chat( $chat_key ) {
 	return $cid;
 }
 
+/**
+ * Make a fixture genuinely stale for retention.
+ *
+ * The conversation timestamp alone is not enough: a recent message protects
+ * the conversation through the prune's recent-message guard. Backdate the
+ * conversation, its messages, and its events together.
+ *
+ * @param int $cid Conversation id.
+ * @return void
+ */
+function pa_dur_make_stale( $cid ) {
+	global $wpdb;
+	$cid = absint( $cid );
+	if ( ! $cid ) {
+		return;
+	}
+	$when = '2000-01-01 00:00:00';
+	$wpdb->query( $wpdb->prepare( "UPDATE " . pa_table( 'conversations' ) . " SET updated_at = %s WHERE id = %d", $when, $cid ) );
+	$wpdb->query( $wpdb->prepare( "UPDATE " . pa_table( 'messages' ) . " SET created_at = %s WHERE conversation_id = %d", $when, $cid ) );
+	$wpdb->query( $wpdb->prepare( "UPDATE " . pa_table( 'events' ) . " SET created_at = %s WHERE conversation_id = %d", $when, $cid ) );
+}
+
 // 1. Concurrent duplicate claim: loser is rejected even on race.
 $wpdb->query( "DELETE FROM " . pa_table( 'processed_updates' ) . " WHERE provider = 'bale' AND update_id IN ('dur-race')" );
 pa_dur_assert( true === pa_claim_update( 'dur-race' ), 'first claim wins' );
@@ -169,10 +191,10 @@ update_option( 'pa_retention_days', 1, false );
 $old_cid = $repo->find_or_create( 'bale', 'bale:dur-old', 0 );
 $repo->add_message( $old_cid, 'user', 'قدیمی' );
 $repo->set_status( $old_cid, 'closed' );
-$wpdb->query( $wpdb->prepare( "UPDATE " . pa_table( 'conversations' ) . " SET updated_at = %s WHERE id = %d", '2000-01-01 00:00:00', $old_cid ) );
+pa_dur_make_stale( $old_cid );
 $open_cid = $repo->find_or_create( 'bale', 'bale:dur-open', 0 );
 $repo->add_message( $open_cid, 'user', 'باز' );
-$wpdb->query( $wpdb->prepare( "UPDATE " . pa_table( 'conversations' ) . " SET updated_at = %s WHERE id = %d", '2000-01-01 00:00:00', $open_cid ) );
+pa_dur_make_stale( $open_cid );
 pa_prune();
 $old_gone = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM " . pa_table( 'conversations' ) . " WHERE id = %d", $old_cid ) );
 $open_kept = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM " . pa_table( 'conversations' ) . " WHERE id = %d", $open_cid ) );
@@ -244,7 +266,7 @@ $ret_user = wp_create_user( 'pa_ret_' . wp_generate_password( 6, false, false ),
 $ret_cid = $repo->find_or_create( 'bale', 'bale:dur-life-ret', $ret_user );
 $repo->add_message( $ret_cid, 'user', 'گفتگوی رهاشده' );
 pa_link_remove( 'dur-life-ret' );
-$wpdb->query( $wpdb->prepare( "UPDATE " . pa_table( 'conversations' ) . " SET updated_at = %s WHERE id = %d", '2000-01-01 00:00:00', $ret_cid ) );
+pa_dur_make_stale( $ret_cid );
 update_option( 'pa_retention_days', 1, false );
 pa_prune();
 $ret_gone = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM " . pa_table( 'conversations' ) . " WHERE id = %d", $ret_cid ) );
@@ -266,7 +288,7 @@ update_option( 'pa_retention_days', 1, false );
 $race_cid = $repo->find_or_create( 'bale', 'bale:dur-prune-race', 0 );
 $repo->add_message( $race_cid, 'user', 'پیام پیش از پاکسازی' );
 $repo->set_status( $race_cid, 'closed' );
-$wpdb->query( $wpdb->prepare( "UPDATE " . pa_table( 'conversations' ) . " SET updated_at = %s WHERE id = %d", '2000-01-01 00:00:00', $race_cid ) );
+pa_dur_make_stale( $race_cid );
 $GLOBALS['pa_dur_race_cid']     = (int) $race_cid;
 $GLOBALS['pa_dur_race_injected'] = false;
 function pa_dur_inject_reopen_during_prune( $query ) {
@@ -294,7 +316,7 @@ pa_dur_assert( '' !== $race_text, 'new message written during prune is preserved
 $msg_cid = $repo->find_or_create( 'bale', 'bale:dur-prune-msg', 0 );
 $repo->add_message( $msg_cid, 'user', 'پیام قدیمی' );
 $repo->set_status( $msg_cid, 'closed' );
-$wpdb->query( $wpdb->prepare( "UPDATE " . pa_table( 'conversations' ) . " SET updated_at = %s WHERE id = %d", '2000-01-01 00:00:00', $msg_cid ) );
+pa_dur_make_stale( $msg_cid );
 $GLOBALS['pa_dur_msg_cid']     = (int) $msg_cid;
 $GLOBALS['pa_dur_msg_injected'] = false;
 function pa_dur_inject_message_during_prune( $query ) {
@@ -329,7 +351,7 @@ pa_dur_assert( 1 === $msg_alive && 2 === $msg_count, 'conversation with a new me
 $esc_cid = $repo->find_or_create( 'bale', 'bale:dur-prune-escalated', 0 );
 $repo->add_message( $esc_cid, 'user', 'پیام ارجاع‌شده' );
 $repo->set_status( $esc_cid, 'escalated' );
-$wpdb->query( $wpdb->prepare( "UPDATE " . pa_table( 'conversations' ) . " SET updated_at = %s WHERE id = %d", '2000-01-01 00:00:00', $esc_cid ) );
+pa_dur_make_stale( $esc_cid );
 pa_prune();
 $esc_gone = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM " . pa_table( 'conversations' ) . " WHERE id = %d", $esc_cid ) );
 pa_dur_assert( 0 === $esc_gone, 'stale escalated conversation is still pruned (behavior preserved)' );
@@ -339,7 +361,7 @@ pa_dur_assert( 0 === $esc_gone, 'stale escalated conversation is still pruned (b
 $fail_cid = $repo->find_or_create( 'bale', 'bale:dur-prune-failure', 0 );
 $repo->add_message( $fail_cid, 'user', 'پیام قبل از شکست' );
 $repo->set_status( $fail_cid, 'closed' );
-$wpdb->query( $wpdb->prepare( "UPDATE " . pa_table( 'conversations' ) . " SET updated_at = %s WHERE id = %d", '2000-01-01 00:00:00', $fail_cid ) );
+pa_dur_make_stale( $fail_cid );
 $GLOBALS['pa_dur_fail_cid'] = (int) $fail_cid;
 function pa_dur_fail_messages_delete( $query ) {
 	$cid = (int) $GLOBALS['pa_dur_fail_cid'];
@@ -427,7 +449,7 @@ foreach ( array( 'start', 'claim', 'commit' ) as $mode ) {
 	$t_cid = $repo->find_or_create( 'bale', 'bale:dur-tx-' . $mode, 0 );
 	$repo->add_message( $t_cid, 'user', 'پیام تراکنش' );
 	$repo->set_status( $t_cid, 'closed' );
-	$wpdb->query( $wpdb->prepare( "UPDATE " . pa_table( 'conversations' ) . " SET updated_at = %s WHERE id = %d", '2000-01-01 00:00:00', $t_cid ) );
+	pa_dur_make_stale( $t_cid );
 	$GLOBALS['pa_dur_tx_mode'] = $mode;
 	$GLOBALS['pa_dur_tx_cid']  = (int) $t_cid;
 		$wpdb->suppress_errors( true );
@@ -454,7 +476,7 @@ $eng_cid = (int) $repo->find_or_create( 'bale', $eng_key, 0 );
 $repo->add_message( $eng_cid, 'user', 'پیام آزمون موتور' );
 $repo->audit( $eng_cid, 'dur_engine_refusal', array() );
 $repo->set_status( $eng_cid, 'closed' );
-$wpdb->query( $wpdb->prepare( "UPDATE " . pa_table( 'conversations' ) . " SET updated_at = %s WHERE id = %d", '2000-01-01 00:00:00', $eng_cid ) );
+pa_dur_make_stale( $eng_cid );
 
 $eng_seed_conv   = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM " . pa_table( 'conversations' ) . " WHERE id = %d", $eng_cid ) );
 $eng_seed_msgs   = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM " . pa_table( 'messages' ) . " WHERE conversation_id = %d", $eng_cid ) );
@@ -540,6 +562,41 @@ if ( $eng_user_id > 1 ) {
 	wp_delete_user( $eng_user_id );
 }
 delete_option( 'pa_retention_days' );
+
+// 19. P1.2: the message INSERT stores a real, non-zero created_at. The old
+// five-format array mapped created_at to %d and silently wrote a zero date,
+// which made recovery treat fresh messages as stale and defeated the
+// recent-message retention guard.
+$ts_key = 'bale:dur-created-' . wp_generate_password( 8, false, false );
+$ts_cid = (int) $repo->find_or_create( 'bale', $ts_key, 0 );
+$ts_before = current_time( 'mysql' );
+$ts_id = (int) $repo->add_message( $ts_cid, 'user', 'پیام زمان‌دار' );
+$ts_after = current_time( 'mysql' );
+$ts_row = $wpdb->get_row(
+	$wpdb->prepare(
+		"SELECT conversation_id, role, text, meta, privacy_subject, created_at FROM " . pa_table( 'messages' ) . " WHERE id = %d",
+		$ts_id
+	),
+	ARRAY_A
+);
+$ts_at = is_array( $ts_row ) ? (string) $ts_row['created_at'] : '';
+pa_dur_assert( $ts_id > 0 && is_array( $ts_row ), 'timestamp fixture message inserted' );
+pa_dur_assert(
+	is_array( $ts_row )
+	&& (int) $ts_row['conversation_id'] === $ts_cid
+	&& 'user' === $ts_row['role']
+	&& 'پیام زمان‌دار' === $ts_row['text']
+	&& '' === (string) $ts_row['privacy_subject']
+	&& null === $ts_row['meta'],
+	'message INSERT keeps the existing column behavior'
+);
+pa_dur_assert(
+	1 === preg_match( '/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', $ts_at )
+	&& '0000-00-00 00:00:00' !== $ts_at,
+	'stored created_at is a valid non-zero datetime'
+);
+pa_dur_assert( $ts_at >= $ts_before && $ts_at <= $ts_after, 'stored created_at matches the insertion window' );
+pa_dur_cleanup_chat( $ts_key );
 
 
 WP_CLI::log( '' );

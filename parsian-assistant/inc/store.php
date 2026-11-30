@@ -431,7 +431,7 @@ class PA_Conversation_Repository implements PA_ConversationRepository {
 				'privacy_subject' => $subject,
 				'created_at'      => $now,
 			),
-			array( '%d', '%s', '%s', '%s', '%s' )
+			array( '%d', '%s', '%s', '%s', '%s', '%s' )
 		);
 		if ( false === $inserted ) {
 			return 0;
