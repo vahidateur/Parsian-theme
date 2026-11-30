@@ -12,7 +12,10 @@
  * - Expired link tokens older than 7 days: deleted daily.
  * - Processed update ids older than 30 days: deleted daily.
  * - Closed (non-open) conversations older than pa_retention_days
- *   (default 90; 0 = keep explicitly): messages, events, then row.
+ *   (default 90; 0 = keep explicitly): the conversation row, then its
+ *   messages and events, in one InnoDB transaction. All three tables must
+ *   be verified InnoDB before the first delete; otherwise the whole prune
+ *   is refused.
  *
  * @package Parsian_Assistant
  */
@@ -37,11 +40,64 @@ add_action( 'init', 'pa_schedule_prune', 30 );
 /**
  * Run retention pruning. Only deletes plugin-owned rows per policy.
  *
- * @return array Deleted counts.
+ * The v1 prune deletes the conversation row before its messages and events.
+ * That order is only reversible on a transactional engine, so the whole
+ * operation refuses to run unless all three conversation tables are verified
+ * InnoDB. A missing table or unreadable engine metadata also fails closed.
+ *
+ * @return array Deleted counts (all zero when the operation is refused).
  */
 function pa_prune() {
 	global $wpdb;
 	$deleted = array( 'tokens' => 0, 'updates' => 0, 'conversations' => 0, 'messages' => 0, 'events' => 0, 'subjects' => 0, 'backups' => 0 );
+
+	$conversations_table = pa_table( 'conversations' );
+	$messages_table      = pa_table( 'messages' );
+	$events_table        = pa_table( 'events' );
+
+	// Fail closed before the first DELETE. A partial prune on a
+	// non-transactional engine could delete the conversation and leave its
+	// messages/events orphaned, where retention can never find them again.
+	$engine_tables  = array( $conversations_table, $messages_table, $events_table );
+	$suppress_state = method_exists( $wpdb, 'suppress_errors' ) ? $wpdb->suppress_errors( true ) : null;
+	$engine_rows    = $wpdb->get_results(
+		$wpdb->prepare(
+			"SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES
+			 WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (%s, %s, %s)",
+			$conversations_table,
+			$messages_table,
+			$events_table
+		),
+		ARRAY_A
+	);
+	$engine_error = trim( preg_replace( '/\s+/', ' ', (string) $wpdb->last_error ) );
+	if ( null !== $suppress_state ) {
+		$wpdb->suppress_errors( $suppress_state );
+	}
+
+	$engines = array();
+	foreach ( (array) $engine_rows as $engine_row ) {
+		if ( isset( $engine_row['TABLE_NAME'] ) ) {
+			$engines[ (string) $engine_row['TABLE_NAME'] ] = strtolower( (string) $engine_row['ENGINE'] );
+		}
+	}
+
+	$engine_problems = array();
+	if ( '' !== $engine_error ) {
+		$engine_problems[] = 'engine metadata could not be read (' . substr( $engine_error, 0, 200 ) . ')';
+	} else {
+		foreach ( $engine_tables as $engine_table ) {
+			if ( ! isset( $engines[ $engine_table ] ) ) {
+				$engine_problems[] = $engine_table . '=missing';
+			} elseif ( 'innodb' !== $engines[ $engine_table ] ) {
+				$engine_problems[] = $engine_table . '=' . ( '' !== $engines[ $engine_table ] ? $engines[ $engine_table ] : 'unknown' );
+			}
+		}
+	}
+	if ( ! empty( $engine_problems ) ) {
+		error_log( 'Parsian Assistant: retention prune refused; required tables must be InnoDB (' . implode( '; ', $engine_problems ) . '). No rows were deleted.' );
+		return $deleted;
+	}
 
 	$deleted['tokens'] = (int) $wpdb->query(
 		$wpdb->prepare(
@@ -67,9 +123,6 @@ function pa_prune() {
 				$cutoff
 			)
 		);
-		$conversations_table = pa_table( 'conversations' );
-		$messages_table     = pa_table( 'messages' );
-		$events_table       = pa_table( 'events' );
 		foreach ( $ids as $id ) {
 			$id = absint( $id );
 			if ( ! $id ) {

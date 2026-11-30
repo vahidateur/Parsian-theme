@@ -443,6 +443,104 @@ delete_option( 'pa_retention_days' );
 pa_dur_cleanup_chat( 'bale:dur-msg-updfail' );
 pa_dur_cleanup_chat( 'bale:dur-msg-insfail' );
 
+// 18. P1: the prune refuses the entire operation when one required table is
+// not InnoDB. v1 deletes the conversation before its children, so a partial
+// run on a non-transactional engine could orphan user messages/events.
+// This section requires ALTER and must run only on the disposable CI database
+// (MySQL 8.4); it is never run against a local 3306/3307 instance.
+update_option( 'pa_retention_days', 1, false );
+$eng_key = 'bale:dur-engine-refusal-' . wp_generate_password( 8, false, false );
+$eng_cid = (int) $repo->find_or_create( 'bale', $eng_key, 0 );
+$repo->add_message( $eng_cid, 'user', 'پیام آزمون موتور' );
+$repo->audit( $eng_cid, 'dur_engine_refusal', array() );
+$repo->set_status( $eng_cid, 'closed' );
+$wpdb->query( $wpdb->prepare( "UPDATE " . pa_table( 'conversations' ) . " SET updated_at = %s WHERE id = %d", '2000-01-01 00:00:00', $eng_cid ) );
+
+$eng_seed_conv   = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM " . pa_table( 'conversations' ) . " WHERE id = %d", $eng_cid ) );
+$eng_seed_msgs   = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM " . pa_table( 'messages' ) . " WHERE conversation_id = %d", $eng_cid ) );
+$eng_seed_events = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM " . pa_table( 'events' ) . " WHERE conversation_id = %d", $eng_cid ) );
+pa_dur_assert( $eng_cid > 0 && 1 === $eng_seed_conv && 1 === $eng_seed_msgs && 1 === $eng_seed_events, 'engine-refusal fixture seeded (conversation, message, event)' );
+
+$eng_token = 'dur-engine-' . wp_generate_password( 12, false, false );
+$eng_token_ok = false !== $wpdb->insert(
+	pa_table( 'link_tokens' ),
+	array( 'token_hash' => $eng_token, 'wp_user_id' => 0, 'expires_at' => '2000-01-01 00:00:00', 'used_at' => null, 'created_at' => '2000-01-01 00:00:00' ),
+	array( '%s', '%d', '%s', '%s', '%s' )
+);
+$eng_update = 'dur-engine-' . wp_generate_password( 12, false, false );
+$eng_update_ok = false !== $wpdb->insert(
+	pa_table( 'processed_updates' ),
+	array( 'provider' => 'bale', 'update_id' => $eng_update, 'created_at' => '2000-01-01 00:00:00' ),
+	array( '%s', '%s', '%s' )
+);
+pa_dur_assert( $eng_token_ok && $eng_update_ok, 'engine-refusal fixture seeded (token, processed update)' );
+
+$eng_user_result = wp_create_user( 'pa_engine_' . wp_generate_password( 6, false, false ), wp_generate_password( 12, false ), 'pa_engine_' . wp_generate_password( 6, false, false ) . '@example.com' );
+$eng_user_id     = ( ! is_wp_error( $eng_user_result ) && (int) $eng_user_result > 1 ) ? (int) $eng_user_result : 0;
+$eng_subject     = $eng_user_id > 1 ? (string) pa_privacy_subject_for_user( $eng_user_id, true ) : '';
+$eng_map_before  = $eng_user_id > 1 ? (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM " . pa_table( 'privacy_subjects' ) . " WHERE wp_user_id = %d", $eng_user_id ) ) : 0;
+$eng_subject_ok  = $eng_user_id > 1 && '' !== $eng_subject && 1 === $eng_map_before;
+pa_dur_assert( $eng_subject_ok, 'engine-refusal fixture seeded (privacy subject mapping)' );
+
+$eng_engine_before = (string) $wpdb->get_var( $wpdb->prepare( "SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s", pa_table( 'messages' ) ) );
+$eng_log_path      = WP_CONTENT_DIR . '/pa-prune-engine-refusal-' . wp_generate_password( 8, false, false ) . '.log';
+$eng_prev_log      = ini_get( 'error_log' );
+$eng_result        = null;
+$eng_restore       = false;
+try {
+	pa_dur_assert( 0 === strcasecmp( $eng_engine_before, 'InnoDB' ), 'engine-refusal fixture starts on InnoDB' );
+	$eng_alter = $wpdb->query( 'ALTER TABLE `' . pa_table( 'messages' ) . '` ENGINE=MyISAM' );
+	pa_dur_assert( false !== $eng_alter, 'engine-refusal precondition: messages converted to MyISAM' );
+	if ( false !== $eng_alter ) {
+		ini_set( 'error_log', $eng_log_path );
+		$eng_result = pa_prune();
+		$eng_log    = is_file( $eng_log_path ) ? (string) file_get_contents( $eng_log_path ) : '';
+		$eng_after  = array(
+			'conversations' => (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM " . pa_table( 'conversations' ) . " WHERE id = %d", $eng_cid ) ),
+			'messages'      => (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM " . pa_table( 'messages' ) . " WHERE conversation_id = %d", $eng_cid ) ),
+			'events'        => (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM " . pa_table( 'events' ) . " WHERE conversation_id = %d", $eng_cid ) ),
+			'tokens'        => (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM " . pa_table( 'link_tokens' ) . " WHERE token_hash = %s", $eng_token ) ),
+			'updates'       => (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM " . pa_table( 'processed_updates' ) . " WHERE provider = %s AND update_id = %s", 'bale', $eng_update ) ),
+			'subjects'      => $eng_user_id > 1 ? (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM " . pa_table( 'privacy_subjects' ) . " WHERE wp_user_id = %d", $eng_user_id ) ) : 0,
+		);
+		$eng_zero = is_array( $eng_result )
+			&& 0 === (int) $eng_result['tokens']
+			&& 0 === (int) $eng_result['updates']
+			&& 0 === (int) $eng_result['conversations']
+			&& 0 === (int) $eng_result['messages']
+			&& 0 === (int) $eng_result['events']
+			&& 0 === (int) $eng_result['subjects']
+			&& 0 === (int) $eng_result['backups'];
+		pa_dur_assert( $eng_zero, 'non-InnoDB prune returns zero for every counter' );
+		pa_dur_assert( 1 === $eng_after['conversations'] && 1 === $eng_after['messages'] && 1 === $eng_after['events'], 'non-InnoDB prune deletes no conversation/message/event' );
+		pa_dur_assert( 1 === $eng_after['tokens'] && 1 === $eng_after['updates'], 'non-InnoDB prune deletes no token/update' );
+		if ( $eng_subject_ok ) {
+			pa_dur_assert( 1 === $eng_after['subjects'], 'non-InnoDB prune deletes no privacy subject mapping' );
+		}
+		pa_dur_assert( false !== stripos( $eng_log, 'retention prune refused' ) && false !== stripos( $eng_log, pa_table( 'messages' ) . '=myisam' ), 'non-InnoDB refusal diagnostic is observable' );
+	}
+} finally {
+	ini_set( 'error_log', (string) $eng_prev_log );
+	if ( is_file( $eng_log_path ) ) {
+		@unlink( $eng_log_path );
+	}
+	$wpdb->query( 'ALTER TABLE `' . pa_table( 'messages' ) . '` ENGINE=InnoDB' );
+	$eng_restore = 0 === strcasecmp(
+		(string) $wpdb->get_var( $wpdb->prepare( "SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s", pa_table( 'messages' ) ) ),
+		'InnoDB'
+	);
+}
+pa_dur_assert( $eng_restore, 'messages table engine restored to InnoDB' );
+
+pa_dur_cleanup_chat( $eng_key );
+$wpdb->delete( pa_table( 'link_tokens' ), array( 'token_hash' => $eng_token ), array( '%s' ) );
+$wpdb->delete( pa_table( 'processed_updates' ), array( 'provider' => 'bale', 'update_id' => $eng_update ), array( '%s', '%s' ) );
+if ( $eng_user_id > 1 ) {
+	$wpdb->delete( pa_table( 'privacy_subjects' ), array( 'wp_user_id' => $eng_user_id ), array( '%d' ) );
+	wp_delete_user( $eng_user_id );
+}
+delete_option( 'pa_retention_days' );
+
 
 WP_CLI::log( '' );
 WP_CLI::log( 'RESULT: ' . $GLOBALS['pa_dur_pass'] . ' passed, ' . $GLOBALS['pa_dur_fail'] . ' failed.' );
