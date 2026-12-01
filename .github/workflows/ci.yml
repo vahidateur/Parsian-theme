@@ -320,10 +320,13 @@ jobs:
       - name: Build archives
         run: |
           mkdir -p dist
-          (cd parsian-music && zip -qr ../dist/parsian-music.zip . -x '*.git*' -x 'node_modules/*')
-          (cd parsian-assistant && zip -qr ../dist/parsian-assistant.zip . -x '*.git*' -x 'node_modules/*')
-          if unzip -l dist/parsian-music.zip | grep -q node_modules; then exit 1; fi
-          if unzip -l dist/parsian-assistant.zip | grep -q node_modules; then exit 1; fi
+          zip -qr dist/parsian-music.zip parsian-music \
+            -x 'parsian-music/.git/*' 'parsian-music/.gitignore' 'parsian-music/node_modules/*' '*.DS_Store'
+          zip -qr dist/parsian-assistant.zip parsian-assistant \
+            -x 'parsian-assistant/.git/*' 'parsian-assistant/.gitignore' 'parsian-assistant/node_modules/*' '*.DS_Store'
+
+      - name: Validate archives
+        run: bash tools/validate-packages.sh dist
 
       - name: Upload archives
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
