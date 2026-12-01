@@ -325,6 +325,9 @@ jobs:
           zip -qr dist/parsian-assistant.zip parsian-assistant \
             -x 'parsian-assistant/.git/*' 'parsian-assistant/.gitignore' 'parsian-assistant/node_modules/*' '*.DS_Store'
 
+      - name: Package validator regression tests
+        run: python3 tools/test-validate-packages.py
+
       - name: Validate archives
         run: bash tools/validate-packages.sh dist
 
