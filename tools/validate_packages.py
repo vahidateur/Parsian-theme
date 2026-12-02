@@ -10,7 +10,9 @@ directory **before** extracting anything:
   UTF-8-flagged names, CP437 names, and 0x7075 Unicode Path metadata. Only
   version 1 is supported; local and central fields must be present together,
   match exactly, carry a CRC over the original name bytes, and resolve to a
-  safe path. Unknown versions and duplicates are rejected;
+  safe path. Unknown versions and duplicates are rejected; when a rename is
+  present, both the original-name and effective-name views are checked for
+  collisions and file/directory conflicts;
 - entry types and Unix modes: only regular files and directories are
   accepted (symlinks, FIFOs, character/block devices and sockets are
   rejected); ordinary entries without Unix attributes are treated as
@@ -282,11 +284,20 @@ def _validate_central_directory(zf, expected_root):
     file_paths = set()
     dir_paths = set()
     parent_dirs = set()
+    original_paths = {}
+    original_seen_casefold = {}
+    original_file_paths = set()
+    original_dir_paths = set()
+    original_parent_dirs = set()
+    has_unicode_rename = any(
+        info.orig_filename != info.filename for info in infos
+    )
     total_uncompressed = 0
 
     for info in infos:
         name = info.filename
-        is_dir_entry = _is_dir_entry(info, _unix_mode(info))
+        mode = _unix_mode(info)
+        is_dir_entry = _is_dir_entry(info, mode)
         _validate_name(name, expected_root, is_dir_entry)
         canon = _canonical(name)
         _validate_entry_metadata(info, canon, expected_root, is_dir_entry)
@@ -314,6 +325,40 @@ def _validate_central_directory(zf, expected_root):
         parent_dirs.add(os.path.dirname(canon))
         total_uncompressed += info.file_size
 
+        # Tools that ignore 0x7075 see orig_filename. When any rename is
+        # present, validate that alternate view completely too: a safe
+        # effective view must not hide collisions, forbidden paths, or
+        # file/directory conflicts in the original-name view.
+        if has_unicode_rename:
+            original = info.orig_filename
+            original_is_dir = original.endswith("/") or (
+                mode is not None and stat.S_ISDIR(mode)
+            )
+            _validate_name(original, expected_root, original_is_dir)
+            original_canon = _canonical(original)
+            _validate_forbidden(original, original_canon)
+            if original_canon in original_paths:
+                _reject(
+                    f"duplicate original entry '{original_canon}' (first "
+                    f"occurrence was '{original_paths[original_canon]}')"
+                )
+            original_paths[original_canon] = original
+
+            original_lowered = original_canon.casefold()
+            first = original_seen_casefold.get(original_lowered)
+            if first is not None:
+                _reject(
+                    "case-insensitive collision between original names "
+                    f"'{original}' and '{first}'"
+                )
+            original_seen_casefold[original_lowered] = original
+
+            if original_is_dir:
+                original_dir_paths.add(original_canon)
+            else:
+                original_file_paths.add(original_canon)
+            original_parent_dirs.add(os.path.dirname(original_canon))
+
     if total_uncompressed > MAX_TOTAL_UNCOMPRESSED:
         _reject(
             f"archive total uncompressed size {total_uncompressed} exceeds "
@@ -330,6 +375,18 @@ def _validate_central_directory(zf, expected_root):
             _reject(
                 f"file entry '{file_path}' is used as a parent directory "
                 "by another entry"
+            )
+
+    for file_path in sorted(original_file_paths):
+        if file_path in original_dir_paths:
+            _reject(
+                f"original directory/file collision on '{file_path}' "
+                "(the same original path is both a directory and a file)"
+            )
+        if file_path in original_parent_dirs:
+            _reject(
+                f"original file entry '{file_path}' is used as a parent "
+                "directory by another entry"
             )
 
     if REQUIRED_ENTRY_FILE[expected_root] not in paths:

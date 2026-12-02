@@ -410,6 +410,13 @@ class PackageValidatorTests(unittest.TestCase):
             info.extra = extra
             zf.writestr(info, data)
 
+    def _add_entries(self, zip_path, entries):
+        with zipfile.ZipFile(zip_path, "a") as zf:
+            for name, extra in entries:
+                info = _file_info(name)
+                info.extra = extra
+                zf.writestr(info, b"x")
+
     def _theme_data(self):
         return bytearray(_read_bytes(self._theme_path()))
 
@@ -1089,6 +1096,86 @@ class PackageValidatorTests(unittest.TestCase):
             ),
         )
         self._assert_reject("path traversal component", self.dist)
+
+    def test_safe_unicode_path_rename_does_not_hide_forbidden_original(self):
+        self._build_valid()
+        original = "parsian-music/.env"
+        self._add_entry(
+            self._theme_path(),
+            original,
+            extra=self._unicode_path_extra(
+                original, "parsian-music/safe.txt"
+            ),
+        )
+        self._assert_reject("forbidden path component", self.dist)
+
+    def test_original_name_casefold_collision_with_renames_rejected(self):
+        self._build_valid()
+        first = "parsian-music/Foo.txt"
+        second = "parsian-music/foo.txt"
+        self._add_entries(
+            self._theme_path(),
+            [
+                (
+                    first,
+                    self._unicode_path_extra(
+                        first, "parsian-music/one.txt"
+                    ),
+                ),
+                (
+                    second,
+                    self._unicode_path_extra(
+                        second, "parsian-music/two.txt"
+                    ),
+                ),
+            ],
+        )
+        self._assert_reject("original names", self.dist)
+
+    def test_original_name_duplicate_with_renames_rejected(self):
+        self._build_valid()
+        original = "parsian-music/dup.txt"
+        self._add_entries(
+            self._theme_path(),
+            [
+                (
+                    original,
+                    self._unicode_path_extra(
+                        original, "parsian-music/one.txt"
+                    ),
+                ),
+                (
+                    original,
+                    self._unicode_path_extra(
+                        original, "parsian-music/two.txt"
+                    ),
+                ),
+            ],
+        )
+        self._assert_reject("duplicate original entry", self.dist)
+
+    def test_original_file_used_as_parent_with_renames_rejected(self):
+        self._build_valid()
+        parent = "parsian-music/origfile"
+        child = "parsian-music/origfile/child.txt"
+        self._add_entries(
+            self._theme_path(),
+            [
+                (
+                    parent,
+                    self._unicode_path_extra(
+                        parent, "parsian-music/one.txt"
+                    ),
+                ),
+                (
+                    child,
+                    self._unicode_path_extra(
+                        child, "parsian-music/two.txt"
+                    ),
+                ),
+            ],
+        )
+        self._assert_reject("original file entry", self.dist)
 
     def test_malformed_unicode_path_extra_rejected(self):
         self._build_valid()
