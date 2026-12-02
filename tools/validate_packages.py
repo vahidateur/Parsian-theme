@@ -6,7 +6,9 @@ directory **before** extracting anything:
 
 - entry names: absolute POSIX paths, Windows drive/colon/UNC components,
   backslashes, NUL and control characters, traversal, empty and dot
-  components, non-NFC Unicode, package-root membership, root-level files;
+  components, non-NFC Unicode, package-root membership, root-level files,
+  UTF-8-flagged names, CP437 names, and 0x7075 Unicode Path renames in both
+  central and local metadata;
 - entry types and Unix modes: only regular files and directories are
   accepted (symlinks, FIFOs, character/block devices and sockets are
   rejected); ordinary entries without Unix attributes are treated as
@@ -15,6 +17,15 @@ directory **before** extracting anything:
   zero-compressed-size inconsistency, compression ratio, duplicate names,
   case-insensitive collisions, Unicode normalization collisions,
   file/directory collisions;
+- physical archive boundaries: a single EOCD record with a matching comment
+  length, single-disk metadata, a consistent central-directory offset/size,
+  local/central name, method, CRC and size agreement, data descriptors, and
+  non-overlapping local-header/data/central-directory regions. ZIP64,
+  multi-disk, prepended, concatenated, trailing-data, central-directory
+  digital-signature and archive-extra-data archives are deliberately
+  rejected;
+- a physical input-size cap checked from filesystem metadata before the
+  archive is buffered, with a bounded read and a post-open re-check;
 - required package paths (exact, literal matching, no regex wildcards) and
   forbidden development/sensitive paths;
 - conservative resource limits (entry count, total and per-file
@@ -30,6 +41,7 @@ prompts and never writes outside its own temporary directory.
 """
 
 import binascii
+import io
 import os
 import re
 import shutil
@@ -82,6 +94,11 @@ MAX_ENTRIES = 20000
 MAX_TOTAL_UNCOMPRESSED = 100 * 1024 * 1024
 MAX_FILE_UNCOMPRESSED = 50 * 1024 * 1024
 MAX_COMPRESSION_RATIO = 200
+# Physical archive input limit. Production archives are ~80 KB and ~2.4 MB;
+# 20,000 entries add only a few MB of headers. 256 MiB leaves >100x headroom
+# for legitimate future growth while preventing multi-GB buffering before the
+# central-directory checks can run.
+MAX_INPUT_BYTES = 256 * 1024 * 1024
 EXTRACTION_TIMEOUT_SECONDS = 120
 STREAM_CHUNK_SIZE = 1024 * 1024
 
@@ -434,41 +451,431 @@ def _extract(zf, infos, expected_root):
         shutil.rmtree(root, ignore_errors=True)
 
 
-def _validate_raw_central_directory(zip_path):
-    """Scan the raw central directory for names that ZIP readers may
-    truncate or re-encode (NUL, control characters, backslashes, colons).
-    Returns the declared entry count for cross-checking."""
-    with open(zip_path, "rb") as handle:
-        data = handle.read()
-    eocd = data.rfind(b"PK\x05\x06")
-    if eocd < 0:
+_EOCD_SIG = b"PK\x05\x06"
+_CENTRAL_SIG = b"PK\x01\x02"
+_LOCAL_SIG = b"PK\x03\x04"
+_DESCRIPTOR_SIG = b"PK\x07\x08"
+_ZIP64_LOCATOR_SIG = b"PK\x06\x07"
+_ARCHIVE_EXTRA_SIG = b"PK\x06\x08"
+_DIGITAL_SIGNATURE_SIG = b"PK\x05\x05"
+
+
+def _u16(data, offset):
+    return int.from_bytes(data[offset : offset + 2], "little")
+
+
+def _u32(data, offset):
+    return int.from_bytes(data[offset : offset + 4], "little")
+
+
+def _read_archive(zip_path, max_bytes):
+    """Read the physical archive, refusing anything larger than ``max_bytes``.
+
+    The size is checked from filesystem metadata before the file is opened,
+    re-checked with ``fstat`` after opening (to narrow the stat/open race),
+    and the read itself is bounded by ``max_bytes + 1`` so a file that grows
+    after the check can never be buffered without limit.
+    """
+    try:
+        initial = os.stat(zip_path)
+    except OSError as exc:
+        _reject(f"cannot read archive metadata: {exc}")
+    if not stat.S_ISREG(initial.st_mode):
+        _reject("archive path is not a regular file")
+    if initial.st_size > max_bytes:
+        _reject(
+            f"archive size {initial.st_size} bytes exceeds the maximum input "
+            f"size {max_bytes} (checked before reading)"
+        )
+    try:
+        with open(zip_path, "rb") as handle:
+            opened = os.fstat(handle.fileno())
+            if opened.st_size > max_bytes:
+                _reject(
+                    f"archive size {opened.st_size} bytes exceeds the maximum "
+                    f"input size {max_bytes} (checked after opening)"
+                )
+            data = handle.read(max_bytes + 1)
+    except OSError as exc:
+        _reject(f"cannot read archive: {exc}")
+    if len(data) > max_bytes:
+        _reject(
+            f"archive size exceeds the maximum input size {max_bytes} "
+            "after opening"
+        )
+    return data
+
+
+def _find_eocd(data):
+    """Locate the single end-of-central-directory record whose declared
+    comment length ends exactly at the physical end of the file."""
+    if not data:
         _reject("archive has no end-of-central-directory record")
-    if len(data) - eocd < 22:
+    positions = []
+    start = 0
+    while True:
+        index = data.find(_EOCD_SIG, start)
+        if index < 0:
+            break
+        positions.append(index)
+        start = index + 1
+    if not positions:
+        _reject("archive has no end-of-central-directory record")
+    candidates = []
+    trailing = False
+    truncated = False
+    for index in positions:
+        if index + 22 > len(data):
+            truncated = True
+            continue
+        comment_len = _u16(data, index + 20)
+        expected_end = index + 22 + comment_len
+        if expected_end == len(data):
+            candidates.append(index)
+        elif expected_end < len(data):
+            trailing = True
+        else:
+            truncated = True
+    if len(candidates) > 1:
+        _reject("archive contains multiple end-of-central-directory records")
+    if candidates:
+        return candidates[0]
+    if trailing:
+        _reject("trailing data after the end-of-central-directory record")
+    if truncated:
         _reject("truncated end-of-central-directory record")
-    total_entries = int.from_bytes(data[eocd + 10 : eocd + 12], "little")
-    offset = int.from_bytes(data[eocd + 16 : eocd + 20], "little")
-    for _ in range(total_entries):
-        if offset + 46 > len(data) or data[offset : offset + 4] != b"PK\x01\x02":
+    _reject("archive has no end-of-central-directory record")
+
+
+def _parse_eocd_header(data, eocd):
+    """Validate the EOCD record and return its single-disk central-directory
+    geometry. ZIP64 and multi-disk archives are deliberately unsupported."""
+    disk = _u16(data, eocd + 4)
+    cd_disk = _u16(data, eocd + 6)
+    entries_on_disk = _u16(data, eocd + 8)
+    total_entries = _u16(data, eocd + 10)
+    cd_size = _u32(data, eocd + 12)
+    cd_offset = _u32(data, eocd + 16)
+    if (
+        disk == 0xFFFF
+        or cd_disk == 0xFFFF
+        or entries_on_disk == 0xFFFF
+        or total_entries == 0xFFFF
+        or cd_size == 0xFFFFFFFF
+        or cd_offset == 0xFFFFFFFF
+    ):
+        _reject(
+            "ZIP64 archives are not supported (ZIP64 EOCD metadata present)"
+        )
+    if eocd >= 20 and data[eocd - 20 : eocd - 16] == _ZIP64_LOCATOR_SIG:
+        _reject("ZIP64 archives are not supported (ZIP64 locator present)")
+    if disk != 0:
+        _reject(
+            f"multi-disk ZIP archives are not supported (current disk {disk})"
+        )
+    if cd_disk != 0:
+        _reject(
+            "multi-disk ZIP archives are not supported "
+            f"(central directory start disk {cd_disk})"
+        )
+    if entries_on_disk != total_entries:
+        _reject(
+            "inconsistent end-of-central-directory entry counts "
+            f"({entries_on_disk} on this disk, {total_entries} total)"
+        )
+    if total_entries > MAX_ENTRIES:
+        _reject(
+            f"archive entry count {total_entries} exceeds the maximum "
+            f"{MAX_ENTRIES}"
+        )
+    cd_start = eocd - cd_size
+    if cd_start < 0:
+        _reject(
+            f"central directory size {cd_size} extends before the start of "
+            "the archive"
+        )
+    if cd_offset != cd_start:
+        _reject(
+            f"central directory offset {cd_offset} is inconsistent with the "
+            f"end-of-central-directory record (expected {cd_start}); "
+            "prepended data, trailing data, or a concatenated archive is not "
+            "supported"
+        )
+    return {
+        "cd_start": cd_start,
+        "cd_end": eocd,
+        "total_entries": total_entries,
+    }
+
+
+def _parse_extra_fields(extra):
+    """Parse the ZIP extra-field list, rejecting truncated metadata and any
+    ZIP64 entry extension (unsupported by this validator)."""
+    fields = []
+    offset = 0
+    while offset < len(extra):
+        if offset + 4 > len(extra):
+            _reject("malformed ZIP extra field (truncated header)")
+        field_id = _u16(extra, offset)
+        size = _u16(extra, offset + 2)
+        end = offset + 4 + size
+        if end > len(extra):
+            _reject("malformed ZIP extra field (truncated payload)")
+        if field_id == 0x0001:
+            _reject("ZIP64 entry metadata is not supported")
+        fields.append((field_id, extra[offset + 4 : end]))
+        offset = end
+    return fields
+
+
+def _validate_raw_name(raw_name, flags):
+    """Check the name bytes before Python can truncate or re-encode them."""
+    if b"\x00" in raw_name:
+        _reject("central directory entry name contains a NUL byte")
+    if any(byte < 0x20 or byte == 0x7F for byte in raw_name):
+        _reject("central directory entry name contains a control character")
+    if b"\\" in raw_name:
+        _reject("central directory entry name contains a backslash")
+    if b":" in raw_name:
+        _reject("central directory entry name contains a colon")
+    if flags & 0x800:
+        try:
+            raw_name.decode("utf-8")
+        except UnicodeDecodeError:
+            _reject("Invalid UTF-8 filename in ZIP archive")
+
+
+def _display_name(raw_name):
+    return raw_name.decode("utf-8", "replace")
+
+
+def _validate_unicode_path_fields(fields, expected_root):
+    """Validate any 0x7075 Unicode Path rename in both central and local
+    metadata. Python uses the central rename; other extractors may use the
+    local one, so both must stay inside the package and pass path checks."""
+    for field_id, payload in fields:
+        if field_id != 0x7075:
+            continue
+        if len(payload) < 5 or payload[0] != 1:
+            continue
+        try:
+            renamed = payload[5:].decode("utf-8")
+        except UnicodeDecodeError:
+            _reject("Invalid UTF-8 filename in ZIP archive")
+        _validate_name(renamed, expected_root, renamed.endswith("/"))
+
+
+def _validate_local_records(data, entries, cd_start, expected_root):
+    """Cross-check every central-directory record against its local header,
+    data descriptor, and physical data range."""
+    seen_offsets = set()
+    intervals = []
+    for entry in entries:
+        name = _display_name(entry["raw_name"])
+        local_offset = entry["local_offset"]
+        if local_offset in seen_offsets:
+            _reject(
+                "multiple central directory entries reference the same local "
+                f"header (offset {local_offset})"
+            )
+        seen_offsets.add(local_offset)
+        if local_offset + 30 > cd_start:
+            _reject(f"truncated local file header for entry '{name}'")
+        if data[local_offset : local_offset + 4] != _LOCAL_SIG:
+            _reject(
+                "central directory entry does not point to a local file "
+                f"header for '{name}'"
+            )
+        local_flags = _u16(data, local_offset + 6)
+        local_method = _u16(data, local_offset + 8)
+        local_crc = _u32(data, local_offset + 14)
+        local_comp_size = _u32(data, local_offset + 18)
+        local_uncomp_size = _u32(data, local_offset + 22)
+        local_name_len = _u16(data, local_offset + 26)
+        local_extra_len = _u16(data, local_offset + 28)
+        local_header_end = local_offset + 30 + local_name_len + local_extra_len
+        if local_header_end > cd_start:
+            _reject(f"truncated local file header for entry '{name}'")
+        local_name = data[
+            local_offset + 30 : local_offset + 30 + local_name_len
+        ]
+        if local_name != entry["raw_name"]:
+            _reject(
+                "local file header name does not match the central directory "
+                f"for entry '{name}'"
+            )
+        if local_method != entry["method"]:
+            _reject(
+                "local file header compression method does not match the "
+                f"central directory for entry '{name}'"
+            )
+        if (local_flags & 0x1) != (entry["flags"] & 0x1):
+            _reject(
+                "local file header and central directory disagree on the "
+                f"encrypted flag for entry '{name}'"
+            )
+        if (local_flags & 0x8) != (entry["flags"] & 0x8):
+            _reject(
+                "local file header and central directory disagree on the "
+                f"data descriptor flag for entry '{name}'"
+            )
+        local_fields = _parse_extra_fields(
+            data[
+                local_offset + 30 + local_name_len : local_header_end
+            ]
+        )
+        _validate_unicode_path_fields(local_fields, expected_root)
+        if not (entry["flags"] & 0x8):
+            if entry["comp_size"] == 0 and local_comp_size != 0:
+                _reject(
+                    "entry declares zero compressed size with non-empty "
+                    f"uncompressed data for '{name}'"
+                )
+            if (
+                local_crc,
+                local_comp_size,
+                local_uncomp_size,
+            ) != (
+                entry["crc"],
+                entry["comp_size"],
+                entry["uncomp_size"],
+            ):
+                _reject(
+                    "local file header CRC or size does not match the "
+                    f"central directory for entry '{name}'"
+                )
+        data_start = local_header_end
+        data_end = data_start + entry["comp_size"]
+        if data_end > cd_start:
+            _reject(
+                f"entry data for '{name}' extends beyond the start of the "
+                "central directory"
+            )
+        intervals.append((local_offset, local_header_end, "local header"))
+        intervals.append((data_start, data_end, "entry data"))
+        if entry["flags"] & 0x8:
+            descriptor_start = data_end
+            if data[descriptor_start : descriptor_start + 4] == _DESCRIPTOR_SIG:
+                descriptor_start += 4
+            if descriptor_start + 12 > cd_start:
+                _reject(f"truncated data descriptor for entry '{name}'")
+            descriptor_crc = _u32(data, descriptor_start)
+            descriptor_comp = _u32(data, descriptor_start + 4)
+            descriptor_uncomp = _u32(data, descriptor_start + 8)
+            if (
+                descriptor_crc,
+                descriptor_comp,
+                descriptor_uncomp,
+            ) != (
+                entry["crc"],
+                entry["comp_size"],
+                entry["uncomp_size"],
+            ):
+                _reject(
+                    "data descriptor does not match the central directory "
+                    f"for entry '{name}'"
+                )
+            intervals.append(
+                (data_end, descriptor_start + 12, "data descriptor")
+            )
+        elif data[data_end : data_end + 4] == _DESCRIPTOR_SIG:
+            _reject(
+                "unexpected data descriptor without the data descriptor flag "
+                f"for entry '{name}'"
+            )
+    if entries and min(entry["local_offset"] for entry in entries) != 0:
+        _reject(
+            "archive does not start at offset 0; prepended data or a "
+            "concatenated archive is not supported"
+        )
+    intervals.sort()
+    previous_end = 0
+    for start, end, label in intervals:
+        if start < previous_end:
+            _reject(f"overlapping ZIP structural records ({label})")
+        previous_end = max(previous_end, end)
+
+
+def _validate_raw_central_directory(
+    zip_path, expected_root, max_input_bytes
+):
+    """Parse and cross-check the physical ZIP structure before Python's
+    reader is allowed to interpret it. Returns the raw entry count and the
+    exact bytes that were validated."""
+    data = _read_archive(zip_path, max_input_bytes)
+    eocd = _find_eocd(data)
+    header = _parse_eocd_header(data, eocd)
+    cd_start = header["cd_start"]
+    cd_end = header["cd_end"]
+    entries = []
+    offset = cd_start
+    for _ in range(header["total_entries"]):
+        if offset + 46 > cd_end or data[offset : offset + 4] != _CENTRAL_SIG:
             _reject("malformed central directory record")
-        name_len = int.from_bytes(data[offset + 28 : offset + 30], "little")
-        extra_len = int.from_bytes(data[offset + 30 : offset + 32], "little")
-        comment_len = int.from_bytes(data[offset + 32 : offset + 34], "little")
+        flags = _u16(data, offset + 8)
+        method = _u16(data, offset + 10)
+        crc = _u32(data, offset + 16)
+        comp_size = _u32(data, offset + 20)
+        uncomp_size = _u32(data, offset + 24)
+        name_len = _u16(data, offset + 28)
+        extra_len = _u16(data, offset + 30)
+        comment_len = _u16(data, offset + 32)
+        local_offset = _u32(data, offset + 42)
+        record_end = offset + 46 + name_len + extra_len + comment_len
+        if record_end > cd_end:
+            _reject(
+                "central directory record extends past the declared end of "
+                "the central directory"
+            )
         raw_name = data[offset + 46 : offset + 46 + name_len]
-        if b"\x00" in raw_name:
-            _reject("central directory entry name contains a NUL byte")
-        if any(byte < 0x20 or byte == 0x7F for byte in raw_name):
-            _reject("central directory entry name contains a control character")
-        if b"\\" in raw_name:
-            _reject("central directory entry name contains a backslash")
-        if b":" in raw_name:
-            _reject("central directory entry name contains a colon")
-        offset += 46 + name_len + extra_len + comment_len
-    return total_entries
+        _validate_raw_name(raw_name, flags)
+        central_fields = _parse_extra_fields(
+            data[offset + 46 + name_len : offset + 46 + name_len + extra_len]
+        )
+        _validate_unicode_path_fields(central_fields, expected_root)
+        if (
+            comp_size == 0xFFFFFFFF
+            or uncomp_size == 0xFFFFFFFF
+            or local_offset == 0xFFFFFFFF
+        ):
+            _reject("ZIP64 entry metadata is not supported")
+        entries.append(
+            {
+                "raw_name": raw_name,
+                "flags": flags,
+                "method": method,
+                "crc": crc,
+                "comp_size": comp_size,
+                "uncomp_size": uncomp_size,
+                "local_offset": local_offset,
+            }
+        )
+        offset = record_end
+    if offset < cd_end:
+        following = data[offset : offset + 4]
+        if following == _DIGITAL_SIGNATURE_SIG:
+            _reject(
+                "central directory digital signature records are not supported"
+            )
+        if following == _ARCHIVE_EXTRA_SIG:
+            _reject("archive extra data records are not supported")
+        _reject("central directory size or entry count is inconsistent")
+    _validate_local_records(data, entries, cd_start, expected_root)
+    return len(entries), data
 
 
-def validate_package(zip_path, expected_root):
-    raw_entry_count = _validate_raw_central_directory(zip_path)
-    with zipfile.ZipFile(zip_path) as zf:
+def validate_package(zip_path, expected_root, max_input_bytes=MAX_INPUT_BYTES):
+    raw_entry_count, data = _validate_raw_central_directory(
+        zip_path, expected_root, max_input_bytes
+    )
+    # Parse the exact bytes that were structurally validated, so replacing
+    # the file between validation and parsing cannot introduce a second,
+    # unvalidated archive.
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+    except UnicodeDecodeError:
+        _reject("Invalid UTF-8 filename in ZIP archive")
+    with zf:
         infos = _validate_central_directory(zf, expected_root)
         if len(infos) != raw_entry_count:
             _reject(
@@ -487,6 +894,12 @@ def main(argv):
             validate_package(zip_path, root_name)
         except ValidationError as exc:
             print(f"::error::{root_name}.zip: {exc}", file=sys.stderr)
+            failed = True
+        except UnicodeDecodeError:
+            print(
+                f"::error::{root_name}.zip: Invalid UTF-8 filename in ZIP archive",
+                file=sys.stderr,
+            )
             failed = True
         except zipfile.BadZipFile as exc:
             print(
