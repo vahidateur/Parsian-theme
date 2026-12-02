@@ -7,8 +7,10 @@ directory **before** extracting anything:
 - entry names: absolute POSIX paths, Windows drive/colon/UNC components,
   backslashes, NUL and control characters, traversal, empty and dot
   components, non-NFC Unicode, package-root membership, root-level files,
-  UTF-8-flagged names, CP437 names, and 0x7075 Unicode Path renames in both
-  central and local metadata;
+  UTF-8-flagged names, CP437 names, and 0x7075 Unicode Path metadata. Only
+  version 1 is supported; local and central fields must be present together,
+  match exactly, carry a CRC over the original name bytes, and resolve to a
+  safe path. Unknown versions and duplicates are rejected;
 - entry types and Unix modes: only regular files and directories are
   accepted (symlinks, FIFOs, character/block devices and sockets are
   rejected); ordinary entries without Unix attributes are treated as
@@ -649,20 +651,67 @@ def _display_name(raw_name):
     return raw_name.decode("utf-8", "replace")
 
 
-def _validate_unicode_path_fields(fields, expected_root):
-    """Validate any 0x7075 Unicode Path rename in both central and local
-    metadata. Python uses the central rename; other extractors may use the
-    local one, so both must stay inside the package and pass path checks."""
-    for field_id, payload in fields:
-        if field_id != 0x7075:
-            continue
-        if len(payload) < 5 or payload[0] != 1:
-            continue
+def _decode_original_name(raw_name, flags):
+    if flags & 0x800:
         try:
-            renamed = payload[5:].decode("utf-8")
+            return raw_name.decode("utf-8")
         except UnicodeDecodeError:
             _reject("Invalid UTF-8 filename in ZIP archive")
-        _validate_name(renamed, expected_root, renamed.endswith("/"))
+    return raw_name.decode("cp437")
+
+
+def _unicode_path_metadata(
+    fields, raw_name, expected_root, location, flags
+):
+    """Parse one 0x7075 Unicode Path field, requiring exactly version 1, a
+    CRC over the original filename bytes, strict UTF-8 and a safe path.
+
+    Unknown or malformed versions are rejected rather than ignored, because
+    common extractors disagree about how to interpret them. The original
+    name is validated too, so a safe rename cannot hide an unsafe path from
+    extractors that ignore Unicode Path metadata.
+    """
+    matches = [payload for field_id, payload in fields if field_id == 0x7075]
+    if not matches:
+        return None
+    if len(matches) > 1:
+        _reject(
+            f"duplicate Unicode Path extra field (0x7075) in {location} "
+            "metadata"
+        )
+    payload = matches[0]
+    if len(payload) < 5:
+        _reject(
+            f"malformed Unicode Path extra field (0x7075) in {location} "
+            "metadata"
+        )
+    version = payload[0]
+    if version != 1:
+        _reject(
+            f"unsupported Unicode Path extra field (0x7075) version "
+            f"{version} in {location} metadata"
+        )
+    crc = _u32(payload, 1)
+    expected_crc = binascii.crc32(raw_name) & 0xFFFFFFFF
+    if crc != expected_crc:
+        _reject(
+            f"Unicode Path extra field (0x7075) CRC does not match the "
+            f"entry name in {location} metadata"
+        )
+    original = _decode_original_name(raw_name, flags)
+    _validate_name(original, expected_root, original.endswith("/"))
+    _validate_forbidden(original, _canonical(original))
+    try:
+        renamed = payload[5:].decode("utf-8")
+    except UnicodeDecodeError:
+        _reject("Invalid UTF-8 filename in ZIP archive")
+    if not renamed:
+        _reject(
+            f"empty Unicode Path extra field (0x7075) name in {location} "
+            "metadata"
+        )
+    _validate_name(renamed, expected_root, renamed.endswith("/"))
+    return {"version": version, "crc": crc, "name": renamed}
 
 
 def _validate_local_records(data, entries, cd_start, expected_root):
@@ -724,7 +773,28 @@ def _validate_local_records(data, entries, cd_start, expected_root):
                 local_offset + 30 + local_name_len : local_header_end
             ]
         )
-        _validate_unicode_path_fields(local_fields, expected_root)
+        local_unicode = _unicode_path_metadata(
+            local_fields, local_name, expected_root, "local header", local_flags
+        )
+        central_unicode = entry["unicode_path"]
+        if (central_unicode is None) != (local_unicode is None):
+            _reject(
+                "Unicode Path extra field (0x7075) presence differs between "
+                f"local and central metadata for entry '{name}'"
+            )
+        if central_unicode is not None and (
+            central_unicode["version"],
+            central_unicode["crc"],
+            central_unicode["name"],
+        ) != (
+            local_unicode["version"],
+            local_unicode["crc"],
+            local_unicode["name"],
+        ):
+            _reject(
+                "Unicode Path extra field (0x7075) differs between local and "
+                f"central metadata for entry '{name}'"
+            )
         if not (entry["flags"] & 0x8):
             if entry["comp_size"] == 0 and local_comp_size != 0:
                 _reject(
@@ -832,7 +902,9 @@ def _validate_raw_central_directory(
         central_fields = _parse_extra_fields(
             data[offset + 46 + name_len : offset + 46 + name_len + extra_len]
         )
-        _validate_unicode_path_fields(central_fields, expected_root)
+        central_unicode = _unicode_path_metadata(
+            central_fields, raw_name, expected_root, "central directory", flags
+        )
         if (
             comp_size == 0xFFFFFFFF
             or uncomp_size == 0xFFFFFFFF
@@ -848,6 +920,7 @@ def _validate_raw_central_directory(
                 "comp_size": comp_size,
                 "uncomp_size": uncomp_size,
                 "local_offset": local_offset,
+                "unicode_path": central_unicode,
             }
         )
         offset = record_end

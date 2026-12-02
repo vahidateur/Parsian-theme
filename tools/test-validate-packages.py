@@ -982,15 +982,39 @@ class PackageValidatorTests(unittest.TestCase):
         self._add_entry(self._theme_path(), "parsian-music/\u0430ssets.js")
         self._assert_pass()
 
-    def _unicode_path_extra(self, original, replacement):
+    def _unicode_path_extra(
+        self, original, replacement, version=1, crc=None
+    ):
         payload = replacement.encode("utf-8")
-        crc = binascii.crc32(original.encode("utf-8")) & 0xFFFFFFFF
+        if crc is None:
+            crc = binascii.crc32(original.encode("utf-8")) & 0xFFFFFFFF
         return (
             struct.pack("<HH", 0x7075, 1 + 4 + len(payload))
-            + b"\x01"
+            + bytes([version])
             + struct.pack("<I", crc)
             + payload
         )
+
+    def _entry_extra_offsets(self, data, name):
+        record = _record(data, name)
+        local = record["local_offset"]
+        local_name_len = _get16(data, local + 26)
+        return (
+            record,
+            local + 30 + local_name_len,
+            record["pos"] + 46 + record["name_len"],
+        )
+
+    def _replace_extra_field_id(self, data, extra_start, field_id=0x9999):
+        _put16(data, extra_start, field_id)
+
+    def _replace_extra_name(self, data, extra_start, replacement):
+        payload_len = _get16(data, extra_start + 2)
+        old_name_len = payload_len - 5
+        new_name = replacement.encode("utf-8")
+        self.assertEqual(len(new_name), old_name_len)
+        start = extra_start + 4 + 5
+        data[start : start + old_name_len] = new_name
 
     def test_valid_unicode_path_extra_accepted(self):
         self._build_valid()
@@ -1002,6 +1026,26 @@ class PackageValidatorTests(unittest.TestCase):
                 original, "parsian-music/renamed.txt"
             ),
         )
+        self._assert_pass()
+
+    def test_unicode_path_crc_uses_original_bytes_cp437(self):
+        self._build_valid()
+        original = "parsian-music/cafe.txt"
+        raw_cp437 = b"parsian-music/caf\x82.txt"
+        crc = binascii.crc32(raw_cp437) & 0xFFFFFFFF
+        self._add_entry(
+            self._theme_path(),
+            original,
+            extra=self._unicode_path_extra(
+                original, "parsian-music/renamed.txt", crc=crc
+            ),
+        )
+        data = self._theme_data()
+        record = _record(data, original)
+        local = record["local_offset"]
+        data[record["pos"] + 46 + 17] = 0x82
+        data[local + 30 + 17] = 0x82
+        self._save_theme(data)
         self._assert_pass()
 
     def test_unicode_path_extra_traversal_rejected(self):
@@ -1034,6 +1078,18 @@ class PackageValidatorTests(unittest.TestCase):
         self._save_theme(data)
         self._assert_reject("path traversal component", self.dist)
 
+    def test_safe_unicode_path_rename_does_not_hide_unsafe_original(self):
+        self._build_valid()
+        original = "../evil.txt"
+        self._add_entry(
+            self._theme_path(),
+            original,
+            extra=self._unicode_path_extra(
+                original, "parsian-music/safe.txt"
+            ),
+        )
+        self._assert_reject("path traversal component", self.dist)
+
     def test_malformed_unicode_path_extra_rejected(self):
         self._build_valid()
         original = "parsian-music/plain.txt"
@@ -1058,6 +1114,184 @@ class PackageValidatorTests(unittest.TestCase):
             ["0x7075", "malformed or corrupt", "Invalid UTF-8"], self.dist
         )
         self.assertNotIn("Traceback", output)
+
+    def test_unicode_path_version_zero_malicious_rejected(self):
+        self._build_valid()
+        original = "parsian-music/plain.txt"
+        self._add_entry(
+            self._theme_path(),
+            original,
+            extra=self._unicode_path_extra(
+                original, "../wp-config.php", version=0
+            ),
+        )
+        self._assert_reject("unsupported Unicode Path", self.dist)
+
+    def test_unicode_path_version_zero_central_only_rejected(self):
+        self._build_valid()
+        original = "parsian-music/plain.txt"
+        self._add_entry(
+            self._theme_path(),
+            original,
+            extra=self._unicode_path_extra(
+                original, "../wp-config.php", version=0
+            ),
+        )
+        data = self._theme_data()
+        _, local_extra, _ = self._entry_extra_offsets(data, original)
+        self._replace_extra_field_id(data, local_extra)
+        self._save_theme(data)
+        self._assert_reject("unsupported Unicode Path", self.dist)
+
+    def test_unicode_path_version_zero_local_only_rejected(self):
+        self._build_valid()
+        original = "parsian-music/plain.txt"
+        self._add_entry(
+            self._theme_path(),
+            original,
+            extra=self._unicode_path_extra(
+                original, "../wp-config.php", version=0
+            ),
+        )
+        data = self._theme_data()
+        _, _, central_extra = self._entry_extra_offsets(data, original)
+        self._replace_extra_field_id(data, central_extra)
+        self._save_theme(data)
+        self._assert_reject("unsupported Unicode Path", self.dist)
+
+    def test_unicode_path_version_zero_benign_rejected(self):
+        self._build_valid()
+        original = "parsian-music/plain.txt"
+        self._add_entry(
+            self._theme_path(),
+            original,
+            extra=self._unicode_path_extra(
+                original, "parsian-music/renamed.txt", version=0
+            ),
+        )
+        self._assert_reject("unsupported Unicode Path", self.dist)
+
+    def test_unicode_path_version_two_rejected(self):
+        self._build_valid()
+        original = "parsian-music/plain.txt"
+        self._add_entry(
+            self._theme_path(),
+            original,
+            extra=self._unicode_path_extra(
+                original, "../wp-config.php", version=2
+            ),
+        )
+        self._assert_reject("unsupported Unicode Path", self.dist)
+
+    def test_unicode_path_unknown_high_version_rejected(self):
+        self._build_valid()
+        original = "parsian-music/plain.txt"
+        self._add_entry(
+            self._theme_path(),
+            original,
+            extra=self._unicode_path_extra(
+                original, "parsian-music/renamed.txt", version=255
+            ),
+        )
+        self._assert_reject("unsupported Unicode Path", self.dist)
+
+    def test_unicode_path_version_one_invalid_crc_rejected(self):
+        self._build_valid()
+        original = "parsian-music/plain.txt"
+        self._add_entry(
+            self._theme_path(),
+            original,
+            extra=self._unicode_path_extra(
+                original, "parsian-music/renamed.txt", crc=0xDEADBEEF
+            ),
+        )
+        self._assert_reject("CRC does not match", self.dist)
+
+    def test_unicode_path_version_one_absolute_path_rejected(self):
+        self._build_valid()
+        original = "parsian-music/plain.txt"
+        self._add_entry(
+            self._theme_path(),
+            original,
+            extra=self._unicode_path_extra(original, "/tmp/evil.txt"),
+        )
+        self._assert_reject("absolute POSIX path", self.dist)
+
+    def test_unicode_path_local_central_mismatch_rejected(self):
+        self._build_valid()
+        original = "parsian-music/plain.txt"
+        self._add_entry(
+            self._theme_path(),
+            original,
+            extra=self._unicode_path_extra(
+                original, "parsian-music/renamed.txt"
+            ),
+        )
+        data = self._theme_data()
+        _, local_extra, _ = self._entry_extra_offsets(data, original)
+        self._replace_extra_name(
+            data, local_extra, "parsian-music/safeone.txt"
+        )
+        self._save_theme(data)
+        self._assert_reject("differs between local and central", self.dist)
+
+    def test_unicode_path_present_only_in_local_rejected(self):
+        self._build_valid()
+        original = "parsian-music/plain.txt"
+        self._add_entry(
+            self._theme_path(),
+            original,
+            extra=self._unicode_path_extra(
+                original, "parsian-music/renamed.txt"
+            ),
+        )
+        data = self._theme_data()
+        _, _, central_extra = self._entry_extra_offsets(data, original)
+        self._replace_extra_field_id(data, central_extra)
+        self._save_theme(data)
+        self._assert_reject("presence differs", self.dist)
+
+    def test_unicode_path_present_only_in_central_rejected(self):
+        self._build_valid()
+        original = "parsian-music/plain.txt"
+        self._add_entry(
+            self._theme_path(),
+            original,
+            extra=self._unicode_path_extra(
+                original, "parsian-music/renamed.txt"
+            ),
+        )
+        data = self._theme_data()
+        _, local_extra, _ = self._entry_extra_offsets(data, original)
+        self._replace_extra_field_id(data, local_extra)
+        self._save_theme(data)
+        self._assert_reject("presence differs", self.dist)
+
+    def test_duplicate_unicode_path_fields_rejected(self):
+        self._build_valid()
+        original = "parsian-music/plain.txt"
+        field = self._unicode_path_extra(
+            original, "parsian-music/renamed.txt"
+        )
+        self._add_entry(self._theme_path(), original, extra=field + field)
+        self._assert_reject("duplicate Unicode Path", self.dist)
+
+    def test_truncated_unicode_path_payload_rejected(self):
+        self._build_valid()
+        original = "parsian-music/plain.txt"
+        extra = struct.pack("<HH", 0x7075, 4) + b"\x01\x00\x00\x00"
+        self._add_entry(self._theme_path(), original, extra=extra)
+        self._assert_reject("malformed Unicode Path", self.dist)
+
+    def test_empty_unicode_path_name_rejected(self):
+        self._build_valid()
+        original = "parsian-music/plain.txt"
+        self._add_entry(
+            self._theme_path(),
+            original,
+            extra=self._unicode_path_extra(original, ""),
+        )
+        self._assert_reject("empty Unicode Path", self.dist)
 
     # ------------------------------------------------------------------ #
     # ZIP64, multi-disk, and EOCD boundary policy
@@ -1455,27 +1689,33 @@ class PackageValidatorTests(unittest.TestCase):
     def test_input_size_exactly_at_limit_accepted(self):
         self._build_valid(roots=("parsian-music",))
         path = self._theme_path()
-        size = os.path.getsize(path)
+        archive_size = os.path.getsize(path)
+        limit = archive_size  # archive size == limit
+        self.assertEqual(os.path.getsize(path), limit)
         validate_packages.validate_package(
-            path, "parsian-music", max_input_bytes=size
+            path, "parsian-music", max_input_bytes=limit
         )
 
-    def test_input_size_one_byte_below_limit_rejected(self):
+    def test_input_size_limit_plus_one_archive_rejected(self):
         self._build_valid(roots=("parsian-music",))
         path = self._theme_path()
-        size = os.path.getsize(path)
+        archive_size = os.path.getsize(path)
+        limit = archive_size - 1  # archive size == limit + 1
+        self.assertEqual(os.path.getsize(path), limit + 1)
         with self.assertRaises(validate_packages.ValidationError) as caught:
             validate_packages.validate_package(
-                path, "parsian-music", max_input_bytes=size - 1
+                path, "parsian-music", max_input_bytes=limit
             )
         self.assertIn("maximum input size", str(caught.exception))
 
-    def test_input_size_one_byte_above_limit_accepted(self):
+    def test_input_size_limit_minus_one_archive_accepted(self):
         self._build_valid(roots=("parsian-music",))
         path = self._theme_path()
-        size = os.path.getsize(path)
+        archive_size = os.path.getsize(path)
+        limit = archive_size + 1  # archive size == limit - 1
+        self.assertEqual(os.path.getsize(path), limit - 1)
         validate_packages.validate_package(
-            path, "parsian-music", max_input_bytes=size + 1
+            path, "parsian-music", max_input_bytes=limit
         )
 
     def test_oversized_sparse_archive_rejected_before_read(self):
@@ -1493,6 +1733,16 @@ class PackageValidatorTests(unittest.TestCase):
             with self.assertRaises(validate_packages.ValidationError) as caught:
                 validate_packages.validate_package(path, "parsian-music")
         self.assertIn("maximum input size", str(caught.exception))
+
+    def test_sparse_archive_over_default_limit_rejected_by_cli(self):
+        self._build_valid()
+        path = self._theme_path()
+        with open(path, "wb") as handle:
+            handle.truncate(validate_packages.MAX_INPUT_BYTES + 1)
+        returncode, output = self._run_validator(self.dist)
+        self.assertEqual(returncode, 1, msg=output)
+        self.assertIn("maximum input size", output)
+        self._assert_contained()
 
     def test_missing_archive_rejected(self):
         self._build_valid()
