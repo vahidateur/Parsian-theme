@@ -319,6 +319,7 @@ jobs:
 
       - name: Build archives
         run: |
+          rm -rf dist
           mkdir -p dist
           zip -qr dist/parsian-music.zip parsian-music \
             -x 'parsian-music/.git/*' 'parsian-music/.gitignore' 'parsian-music/node_modules/*' '*.DS_Store'
@@ -335,5 +336,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: parsian-platform-archives
-          path: dist/*.zip
+          path: |
+            dist/parsian-music.zip
+            dist/parsian-assistant.zip
           if-no-files-found: error
