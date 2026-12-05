@@ -899,6 +899,8 @@ function pm_settings_schema() {
 /**
  * Current value for a setting.
  *
+ * Legacy fragment-only hero URLs are normalized for the type="url" settings UI.
+ *
  * @param string $key Option key.
  * @return mixed
  */
@@ -912,6 +914,17 @@ function pm_settings_value( $key ) {
 	}
 	if ( is_array( $value ) && empty( $value ) && is_array( $default ) ) {
 		return $default;
+	}
+
+	// Older versions saved fragment-only defaults, but the settings form
+	// renders these fields as type="url". Normalize only these known legacy
+	// values on read; leave custom URLs and the stored modification intact.
+	$legacy_fragments = array(
+		'hero_cta_url'       => '#contact',
+		'hero_secondary_url' => '#masterclass',
+	);
+	if ( isset( $legacy_fragments[ $key ] ) && $legacy_fragments[ $key ] === $value ) {
+		return home_url( '/' . $legacy_fragments[ $key ] );
 	}
 
 	return $value;
