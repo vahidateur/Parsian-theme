@@ -442,6 +442,55 @@ class PackageValidatorTests(unittest.TestCase):
         self._build_valid(unix_attrs=False)
         self._assert_pass()
 
+    def test_exactly_two_expected_archives_accepted(self):
+        self._build_valid()
+        self.assertEqual(
+            sorted(os.listdir(self.dist)),
+            ["parsian-assistant.zip", "parsian-music.zip"],
+        )
+        self._assert_pass()
+
+    def test_unexpected_zip_in_dist_rejected(self):
+        self._build_valid()
+        _write_bytes(os.path.join(self.dist, "unexpected.zip"), b"PK\x05\x06")
+        self._assert_reject("unexpected ZIP", self.dist)
+
+    @unittest.skipIf(shutil.which("zip") is None, "Info-ZIP zip binary unavailable")
+    def test_ci_style_rebuild_removes_stale_archive_and_entries(self):
+        self._build_valid()
+        self._add_entry(
+            self._theme_path(), "parsian-music/stale.php", data=b"stale"
+        )
+        with zipfile.ZipFile(self._theme_path()) as zf:
+            self.assertIn("parsian-music/stale.php", zf.namelist())
+
+        shutil.rmtree(self.dist)
+        os.makedirs(self.dist)
+        for root_name in ("parsian-music", "parsian-assistant"):
+            subprocess.run(
+                [
+                    "zip",
+                    "-qr",
+                    os.path.join(self.dist, root_name + ".zip"),
+                    root_name,
+                    "-x",
+                    f"{root_name}/.git/*",
+                    f"{root_name}/.gitignore",
+                    f"{root_name}/node_modules/*",
+                    "*.DS_Store",
+                ],
+                cwd=REPO_ROOT,
+                check=True,
+            )
+
+        self.assertEqual(
+            sorted(os.listdir(self.dist)),
+            ["parsian-assistant.zip", "parsian-music.zip"],
+        )
+        with zipfile.ZipFile(self._theme_path()) as zf:
+            self.assertNotIn("parsian-music/stale.php", zf.namelist())
+        self._assert_pass()
+
     @unittest.skipIf(shutil.which("zip") is None, "Info-ZIP zip binary unavailable")
     def test_info_zip_built_production_archives(self):
         dist = self.dist
@@ -608,6 +657,69 @@ class PackageValidatorTests(unittest.TestCase):
             add=[("parsian-music/./evil.txt", b"x", FILE_MODE, zipfile.ZIP_DEFLATED, 0)],
         )
         self._assert_reject("dot path component", self.dist)
+
+    def test_windows_unsafe_path_components_rejected(self):
+        unsafe_names = (
+            "parsian-music/.. /evil.txt",
+            "parsian-music/.. ./evil.txt",
+            "parsian-music/... /evil.txt",
+            "parsian-music/foo.",
+            "parsian-music/foo ",
+            "parsian-music/wp-config.php.",
+            "parsian-music/.env ",
+            "parsian-music/backup.sql.",
+        )
+        for name in unsafe_names:
+            with self.subTest(name=name):
+                self._build_valid()
+                self._add_entry(self._theme_path(), name)
+                self._assert_reject("Windows", self.dist)
+
+    def test_windows_reserved_device_names_rejected(self):
+        reserved_names = (
+            "parsian-music/CON",
+            "parsian-music/con.txt",
+            "parsian-music/NUL",
+            "parsian-music/COM1",
+            "parsian-music/COM1.log",
+            "parsian-music/LPT1",
+            "parsian-music/lpt9.txt",
+            "parsian-music/AUX",
+            "parsian-music/CONIN$",
+            "parsian-music/CONOUT$",
+        )
+        for name in reserved_names:
+            with self.subTest(name=name):
+                self._build_valid()
+                self._add_entry(self._theme_path(), name)
+                self._assert_reject("Windows reserved", self.dist)
+
+    def test_windows_safe_names_accepted(self):
+        self._build_valid()
+        self._add_entries(
+            self._theme_path(),
+            [
+                ("parsian-music/ordinary.txt", b""),
+                ("parsian-music/foo.bar.txt", b""),
+                ("parsian-music/notes v1.txt", b""),
+                ("parsian-music/.hiddenfile", b""),
+                ("parsian-music/CONSOLE.txt", b""),
+                ("parsian-music/LPT10.txt", b""),
+            ],
+        )
+        self._assert_pass()
+
+    def test_windows_unsafe_original_hidden_by_safe_rename_rejected(self):
+        original = "parsian-music/.. /evil.txt"
+        self._build_valid()
+        self._add_entry(
+            self._theme_path(),
+            original,
+            extra=self._unicode_path_extra(
+                original, "parsian-music/safe.txt"
+            ),
+        )
+        self._assert_reject("Windows", self.dist)
 
     # ------------------------------------------------------------------ #
     # duplicate / collision rejections
@@ -1431,6 +1543,16 @@ class PackageValidatorTests(unittest.TestCase):
         self._save_theme(data)
         self._assert_reject("multi-disk", self.dist)
 
+    def test_per_entry_disk_number_rejected(self):
+        for disk_start in (1, 0xFFFF):
+            with self.subTest(disk_start=disk_start):
+                self._build_valid()
+                data = self._theme_data()
+                record = _record(data, "parsian-music/style.css")
+                _put16(data, record["pos"] + 34, disk_start)
+                self._save_theme(data)
+                self._assert_reject("multi-disk", self.dist)
+
     def test_inconsistent_eocd_counts_rejected(self):
         self._build_valid()
         data = self._theme_data()
@@ -1475,6 +1597,19 @@ class PackageValidatorTests(unittest.TestCase):
         _put16(data, eocd + 20, len(comment))
         self._save_theme(data)
         self._assert_reject("multiple end-of-central-directory", self.dist)
+
+    def test_many_eocd_signatures_in_prefix_are_not_accumulated(self):
+        prefix = b"PK\x05\x06" * 100000
+        padding = b"A" * 70000
+        eocd = b"PK\x05\x06" + b"\x00" * 18
+        data = prefix + padding + eocd
+        positions = validate_packages._eocd_candidate_positions(data)
+        self.assertEqual(positions, [len(data) - 22])
+        self.assertLessEqual(
+            len(positions),
+            validate_packages.EOCD_SEARCH_WINDOW // 4 + 1,
+        )
+        self.assertEqual(validate_packages._find_eocd(data), len(data) - 22)
 
     def test_prepended_data_rejected(self):
         self._build_valid()

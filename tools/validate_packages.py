@@ -21,15 +21,16 @@ directory **before** extracting anything:
   zero-compressed-size inconsistency, compression ratio, duplicate names,
   case-insensitive collisions, Unicode normalization collisions,
   file/directory collisions;
-- physical archive boundaries: a single EOCD record with a matching comment
-  length, single-disk metadata, a consistent central-directory offset/size,
-  local/central name, method, CRC and size agreement, data descriptors, and
-  non-overlapping local-header/data/central-directory regions. ZIP64,
-  multi-disk, prepended, concatenated, trailing-data, central-directory
-  digital-signature and archive-extra-data archives are deliberately
-  rejected;
+- physical archive boundaries: an EOCD record found within the final 65,557
+  bytes with a matching comment length, single-disk metadata, a consistent
+  central-directory offset/size, local/central name, method, CRC and size
+  agreement, data descriptors, and non-overlapping local-header/data/central-
+  directory regions. ZIP64, multi-disk, prepended, concatenated, trailing-
+  data, central-directory digital-signature and archive-extra-data archives
+  are deliberately rejected;
 - a physical input-size cap checked from filesystem metadata before the
   archive is buffered, with a bounded read and a post-open re-check;
+- rejection of unexpected ZIP archives in the supplied distribution directory;
 - required package paths (exact, literal matching, no regex wildcards) and
   forbidden development/sensitive paths;
 - conservative resource limits (entry count, total and per-file
@@ -103,8 +104,17 @@ MAX_COMPRESSION_RATIO = 200
 # for legitimate future growth while preventing multi-GB buffering before the
 # central-directory checks can run.
 MAX_INPUT_BYTES = 256 * 1024 * 1024
+# A valid EOCD record is 22 bytes and its comment is at most 65,535 bytes.
+# Candidate discovery therefore never needs to inspect earlier bytes.
+EOCD_SEARCH_WINDOW = 22 + 0xFFFF
 EXTRACTION_TIMEOUT_SECONDS = 120
 STREAM_CHUNK_SIZE = 1024 * 1024
+
+_WINDOWS_RESERVED_STEMS = (
+    {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "CLOCK$"}
+    | {f"COM{index}" for index in range(1, 10)}
+    | {f"LPT{index}" for index in range(1, 10)}
+)
 
 _FORBIDDEN_COMPONENTS = {
     ".env",
@@ -173,6 +183,25 @@ def _validate_name(name, expected_root, is_dir_entry):
         )
     core = _canonical(name)
     parts = core.split("/")
+    for part in parts:
+        if part in (".", ".."):
+            continue
+        normalized = part.rstrip(" .")
+        if normalized != part and normalized in ("", ".", ".."):
+            _reject(
+                f"entry name '{name}' contains a Windows-normalized "
+                f"traversal component '{part}'"
+            )
+        if part.endswith(" ") or part.endswith("."):
+            _reject(
+                f"entry name '{name}' contains a Windows-unsafe path "
+                f"component '{part}' ending in a space or period"
+            )
+        if normalized.split(".", 1)[0].upper() in _WINDOWS_RESERVED_STEMS:
+            _reject(
+                f"entry name '{name}' contains a Windows reserved device "
+                f"name '{part}'"
+            )
     if any(part == "" for part in parts):
         _reject(f"entry name '{name}' contains an empty path component")
     if any(part == "." for part in parts):
@@ -565,19 +594,27 @@ def _read_archive(zip_path, max_bytes):
     return data
 
 
-def _find_eocd(data):
-    """Locate the single end-of-central-directory record whose declared
-    comment length ends exactly at the physical end of the file."""
+def _eocd_candidate_positions(data):
+    """Return EOCD signature offsets only from the permitted final window."""
     if not data:
-        _reject("archive has no end-of-central-directory record")
+        return []
+    start = max(0, len(data) - EOCD_SEARCH_WINDOW)
     positions = []
-    start = 0
     while True:
         index = data.find(_EOCD_SIG, start)
         if index < 0:
             break
         positions.append(index)
         start = index + 1
+    return positions
+
+
+def _find_eocd(data):
+    """Locate the single end-of-central-directory record whose declared
+    comment length ends exactly at the physical end of the file."""
+    if not data:
+        _reject("archive has no end-of-central-directory record")
+    positions = _eocd_candidate_positions(data)
     if not positions:
         _reject("archive has no end-of-central-directory record")
     candidates = []
@@ -947,7 +984,13 @@ def _validate_raw_central_directory(
         name_len = _u16(data, offset + 28)
         extra_len = _u16(data, offset + 30)
         comment_len = _u16(data, offset + 32)
+        disk_start = _u16(data, offset + 34)
         local_offset = _u32(data, offset + 42)
+        if disk_start != 0:
+            _reject(
+                "multi-disk ZIP archives are not supported "
+                f"(per-entry disk number start {disk_start})"
+            )
         record_end = offset + 46 + name_len + extra_len + comment_len
         if record_end > cd_end:
             _reject(
@@ -1017,6 +1060,27 @@ def validate_package(zip_path, expected_root, max_input_bytes=MAX_INPUT_BYTES):
 
 def main(argv):
     dist_dir = argv[1] if len(argv) > 1 else "dist"
+    try:
+        dist_entries = os.listdir(dist_dir)
+    except OSError as exc:
+        print(
+            f"::error::cannot list distribution directory '{dist_dir}': {exc}",
+            file=sys.stderr,
+        )
+        return 1
+    expected_archives = {root_name + ".zip" for root_name in PACKAGE_ROOTS}
+    unexpected_archives = sorted(
+        name
+        for name in dist_entries
+        if name.lower().endswith(".zip") and name not in expected_archives
+    )
+    if unexpected_archives:
+        print(
+            "::error::unexpected ZIP archive(s) in distribution directory: "
+            + ", ".join(unexpected_archives),
+            file=sys.stderr,
+        )
+        return 1
     failed = False
     for root_name in PACKAGE_ROOTS:
         zip_path = os.path.join(dist_dir, root_name + ".zip")
